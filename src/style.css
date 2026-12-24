@@ -658,6 +658,15 @@ kbd { border: 1px solid #50694375; padding: 2px 4px; font: 11px var(--mono); }
 .specialty-group h3 { margin: 5px 0; font-size: clamp(16px, 2.4vh, 23px); }
 .specialty-group > div { display: flex; flex-wrap: wrap; gap: 5px 12px; }
 .specialty-group button { min-height: 32px; }
+.dev-specialty-control { margin: 3px 0 8px; }
+.specialty-group button[data-testing="true"]::after {
+  content: " ●";
+  color: var(--mint);
+}
+@media (max-width: 959px) {
+  #codex[data-effect-preview] .codex-body { grid-template-rows: auto minmax(120px, 40vh) minmax(0, 1fr); }
+  #codex[data-effect-preview] .codex-scene { grid-template-columns: minmax(0, 2.1fr) minmax(95px, 1fr); }
+}
 .coverage-log > div { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 6px; min-height: 25px; align-items: center; }
 .coverage-log > div:first-child { color: #bdae90; font-size: 11px; }
 .coverage-log b { color: var(--mint); font: 700 16px var(--display); }

@@ -6,6 +6,24 @@ import { Simulation } from "./simulation.js";
 const launch = { x: 256.5, y: 256.5, dx: 30, dy: 13 };
 
 describe("progression libre", () => {
+  it("essaie des spécialisations sur les billes en vol et les nouveaux tirs, puis reprend la partie d’origine", () => {
+    const world = new Simulation(512, 512);
+    world.load(42);
+    expect(world.launch(launch)).toBe(true);
+    const checkpoint = world.snapshot();
+    world.setDevSpecialties({ laser: ["orbit", "fan"], vortex: ["range"] });
+    expect(world.launchPrice()).toBe(0);
+    expect(world.balls[0]).toMatchObject({ laserActive: true, laserUpgrades: ["orbit", "fan"], vortexUpgrades: ["range"] });
+    for (let tick = 0; tick < 10; tick++) world.step();
+    expect(world.launch(launch)).toBe(true);
+    expect(world.balls.at(-1)).toMatchObject({ laserActive: true, laserUpgrades: ["orbit", "fan"], vortexUpgrades: ["range"] });
+    world.setDevSpecialties();
+    world.restore(checkpoint);
+    expect(world.snapshot().balls).toEqual(checkpoint.balls);
+    expect(world.stats()).toMatchObject({ currency: checkpoint.currency, powers: {} });
+    expect(world.launchPrice()).toBeGreaterThan(0);
+  });
+
   it("redistribue les anciennes grappes et conserve les dépôts espacés à la sauvegarde", () => {
     const world = new Simulation(512, 512);
     world.load(42);

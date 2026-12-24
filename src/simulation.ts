@@ -7,7 +7,7 @@ import {
   DEFAULT_MATTER_BUDGET, MAX_ARC_RANGE, arcProfile, impactRadius, isPower, MAX_POWER_RANK, nuggetPool, pointsFor, powerVariants, powers, shotCost, startingBuild,
   HEART_CAVITY_RADIUS, HEART_DIAMETER, HEART_HITS, HEART_IMPACT, HEART_REBUILD_MIN_TICKS, HEART_REBUILD_PER_STEP, HEART_REBUILD_MAX_RADIUS, HEART_REWARD, HEART_TILE, SURFACE_HEIGHT, SURFACE_VENT_INTERVAL, heartRebuildRadius, minimumHeartDistance,
 } from "./rules.js";
-import type { Action, Build, ConfigurationResult, DraftCard, FieldView, Lineage, NuggetOffer, PixelInspection, PowerLoadout, PowerUpgrade, Shot, Stats, Terrain } from "./rules.js";
+import type { Action, Build, ConfigurationResult, DevSpecialties, DraftCard, FieldView, Lineage, NuggetOffer, PixelInspection, PowerLoadout, PowerUpgrade, Shot, Stats, Terrain } from "./rules.js";
 import { NUGGET_LAYOUT, discoveryRarity, nuggetDraft, nuggetSpecialization, placeNuggets, rollDiscoveryCards } from "./nuggets.js";
 import type { DraftDrought } from "./nuggets.js";
 import { generateBiomePatches } from "./terrain-generation.js";
@@ -164,6 +164,7 @@ export class Simulation {
   private readonly ventReady: Uint32Array;
   private debugFog = false;
   private devMaterials = false;
+  private devSpecialties: DevSpecialties | undefined;
   private previewBuild = false;
   private touched: Terrain[] = [];
   private earned: Action[] = [];
@@ -837,6 +838,19 @@ export class Simulation {
     }
   }
 
+  setDevSpecialties(choices?: DevSpecialties) {
+    this.devSpecialties = choices;
+    if (choices) for (const ball of this.balls) this.applyDevSpecialties(ball);
+  }
+
+  private applyDevSpecialties(ball: Ball) {
+    if (!this.devSpecialties) return;
+    for (const power of powers) {
+      const selected = this.devSpecialties[power];
+      if (selected?.length) this.applyAction(ball, power, ball.x | 0, ball.y | 0, 1, selected);
+    }
+  }
+
   private unlocked(action: Action) {
     return actionUnlocked(action, this.total, this.earned, this.legacyActions);
   }
@@ -1488,6 +1502,9 @@ export class Simulation {
         const ty = y + (horizontal ? 0 : Math.sign(dy));
         const target = ty * this.width + tx;
         if (this.material[target] !== Material.Air || this.stamped[target] === phase) continue;
+        if (this.flow.length < MAX_FLOW_ROUTES * 5 && (this.debugFog || this.fog[source]! > 0 || this.fog[target]! > 0)) {
+          this.flow.push(x, y, tx, ty, material!);
+        }
         this.material[target] = material!;
         this.temperature[target] = this.temperature[source]!;
         this.material[source] = Material.Air;
@@ -1499,7 +1516,6 @@ export class Simulation {
         else steam--;
       }
     }
-    this.flash(ReactionFlash.Vortex, ball.x, ball.y, ball.x + radius, ball.y);
   }
 
   private traceLaser(ball: Ball, rank: number, damage: boolean) {
@@ -1743,7 +1759,6 @@ export class Simulation {
   }
 
   private matterStep(zoneBudget = DEFAULT_MATTER_BUDGET) {
-    this.flow.length = 0;
     this.phase++;
     if (this.phase > 65535) { this.stamped.fill(0); this.phase = 1; }
     const backlog = this.pending.length - this.pendingHead;
@@ -2014,7 +2029,8 @@ export class Simulation {
         continue;
       }
       const power = isPower(action) ? this.powers[action] : undefined;
-      for (const member of group) this.applyAction(member, action, x, y, power?.baseRank ?? power?.rank, power?.upgrades);
+      const dev = isPower(action) ? this.devSpecialties?.[action] : undefined;
+      for (const member of group) this.applyAction(member, action, x, y, power?.baseRank ?? power?.rank, dev ?? power?.upgrades);
     }
   }
 
@@ -2139,16 +2155,17 @@ export class Simulation {
     if (this.surface && y <= SURFACE_HEIGHT + 8 && y < this.groundClearance(x, launchRadius(this.lineage.diameter))) return false;
     const velocity = launchSpeed(this.lineage.speed) / length;
     this.spawn(x, y, dx * velocity, dy * velocity);
+    this.applyDevSpecialties(this.balls[this.balls.length - 1]!);
     this.currency -= cost;
     if (this.arrivalShot) this.arrivalShot = false;
-    else if (cost === 0) this.trials.splice(this.availableTrial(), 1);
+    else if (cost === 0 && !this.devSpecialties) this.trials.splice(this.availableTrial(), 1);
     this.shotsFired++;
     this.nextShot = this.tickCount + shotRecoveryTicks(this.lineage.cadence);
     return true;
   }
 
   launchPrice() {
-    return this.arrivalShot || this.availableTrial() !== -1 ? 0 : shotCost(this.build, this.lineage, this.shotsFired, this.powers);
+    return this.devSpecialties || this.arrivalShot || this.availableTrial() !== -1 ? 0 : shotCost(this.build, this.lineage, this.shotsFired, this.powers);
   }
 
   private spawn(x: number, y: number, vx: number, vy: number) {
@@ -2246,6 +2263,7 @@ export class Simulation {
     if (this.destroyed >= this.target && this.target) return;
     const begin = performance.now();
     this.tickCount++;
+    this.flow.length = 0;
     this.pulseSlots = 120;
     this.vortexSlots = 18;
     this.magnetism();
@@ -2506,6 +2524,7 @@ export class Simulation {
       const ball = this.balls[i]!;
       const inWater = this.material[Math.floor(ball.y) * this.width + Math.floor(ball.x)] === Material.Water;
       const offset = i * BALL_FRAME_STRIDE;
+      const vortex = (ball.vortexUntil ?? 0) > this.tickCount;
       balls[offset] = ball.x;
       balls[offset + 1] = ball.y;
       balls[offset + 2] = ball.r;
@@ -2516,6 +2535,7 @@ export class Simulation {
         (inWater ? BallEffect.Water : 0) | (ball.gravity ? BallEffect.Gravity : 0) |
         ((ball.poisonUntil ?? 0) > this.tickCount ? BallEffect.Poison : 0) |
         ((ball.arcUntil ?? 0) > this.tickCount ? BallEffect.Arc : 0) |
+        (vortex ? BallEffect.Vortex | (ball.vortexUpgrades?.includes("range") ? BallEffect.VortexWide : 0) : 0) |
         (ball.spin ? BallEffect.Spin : 0) |
         (ball.laserActive && (ball.beamX !== undefined || ball.sideBeams?.length) ? BallEffect.Laser : 0);
       if (ball.laserActive && ball.beamX !== undefined && ball.beamY !== undefined) {

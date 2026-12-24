@@ -1,6 +1,7 @@
 import { Renderer } from "./renderer.js";
 import { Simulation } from "./simulation.js";
-import { appendVortexLens, paintArc, paintLaser, paintPoison, paintShockWave, paintVortex } from "./power-effects.js";
+import { paintLaser, paintShockWave } from "./power-effects.js";
+import type { PowerFlash } from "./power-shaders.js";
 import { BALL_FRAME_STRIDE, BEAM_FRAME_STRIDE, Material as M, ReactionFlash, TILE, isSolid } from "./rules.js";
 import type { Action, PowerUpgrade } from "./rules.js";
 import type { BallState } from "./reaction-index.js";
@@ -12,6 +13,7 @@ type Recipe =
 
 const matterCycle = 56;
 const ballCycle = 41;
+const vortexStepMs = 50;
 const formats = {
   matrix: { columns: 10, rows: 12, scale: 3 },
   lens: { columns: 5, rows: 2, scale: 6 },
@@ -23,6 +25,7 @@ type SampleFlash = { kind: ReactionFlash; x: number; y: number; ex: number; ey: 
 export type SampleFrame = {
   source: HTMLCanvasElement; x: number; y: number; width: number; height: number; time: number;
   scale: number; centerY: number; flashes: readonly SampleFlash[]; trail?: readonly { x: number; y: number }[];
+  opacity?: number;
 };
 const atlases = new Map<Format, { canvas: HTMLCanvasElement; renderer: Renderer }>();
 
@@ -138,11 +141,25 @@ function createScene(recipe: Recipe) {
   };
   const target = recipe.kind === "ball" ? recipe.material : previewMaterial[recipe.action] ?? M.Rock;
   if (state === "vortex" && (recipe.kind === "action" || target === M.Water || target === M.Steam)) {
-    paint(22, 38, 22, 2, M.Rock);
-    paint(22, 26, 22, 2, M.Rock);
-    if (recipe.kind === "action" || target === M.Water) paint(27, 35, 10, 3, M.Water);
-    if (recipe.kind === "action" || target === M.Steam) paint(29, 28, 9, 2, M.Steam);
-    scene.addSampleBall(30.5, 32.5, .11, 0, ["vortex"], undefined, upgrade);
+    scene.paintSample(23, 29, 18, 1, M.Rock, { grade: 1, heat: 105 });
+    scene.paintSample(27, 29, 3, 1, M.Adhesive, { grade: 0, heat: 105 });
+    scene.paintSample(34, 29, 4, 1, M.Rock, { grade: 2, heat: 105 });
+    scene.paintSample(23, 36, 18, 1, M.Rock, { grade: 2, heat: 30 });
+    paint(27, 36, 4, 1, M.Elastic);
+    paint(34, 36, 3, 1, M.Adhesive);
+    paint(23, 30, 1, 6, M.Rock);
+    paint(40, 30, 1, 6, M.Rock);
+    paint(25, 28, 4, 1, M.Rock);
+    paint(35, 37, 4, 1, M.Rock);
+    if (recipe.kind === "action" || target === M.Water) {
+      paint(upgrade === "range" ? 33 : 31, 35, 6, 1, M.Water);
+      if (upgrade === "tide") paint(32, 34, 6, 1, M.Water);
+    }
+    if (recipe.kind === "action" || target === M.Steam) {
+      paint(25, 30, 3, 1, M.Steam);
+      if (upgrade === "eddy") paint(24, 31, 4, 1, M.Steam);
+    }
+    scene.addSampleBall(29.5, 32.5, .18, 0.015, ["vortex"], undefined, upgrade);
     return { scene };
   }
   if (state === "laser" && target === M.Ice) {
@@ -247,6 +264,7 @@ export class SamplePreview {
   private tiles = new Uint8Array(TILE * TILE * 2);
   private flashes: SampleFlash[] = [];
   private trail: { x: number; y: number }[] = [];
+  private motion?: { at: number; before: Float32Array; current: ReturnType<SamplePreview["frame"]> };
 
   constructor(readonly canvas: HTMLCanvasElement, private readonly recipe: Recipe, private lead = 0, private readonly painter?: (frame: SampleFrame) => void) {
     this.context = canvas.getContext("2d")!;
@@ -263,7 +281,9 @@ export class SamplePreview {
     }
     this.context.fillStyle = "#0a0b0f";
     this.context.fillRect(0, 0, frame.width, frame.height);
+    this.context.globalAlpha = frame.opacity ?? 1;
     this.context.drawImage(frame.source, frame.x, frame.y, frame.width, frame.height, 0, 0, frame.width, frame.height);
+    this.context.globalAlpha = 1;
     paintSampleFlashes(this.context, frame, 0, 0, frame.width);
   }
 
@@ -272,9 +292,42 @@ export class SamplePreview {
     if (this.recipe.kind === "action") {
       const y = this.recipe.action === "ignite" || this.recipe.action === "freeze" || this.recipe.upgrade === "relay" ? 39 : 32;
       if (this.recipe.action === "arc" && this.recipe.upgrade === "range") return { width: 36, height: 34, y };
+      if (this.recipe.action === "vortex") return { width: 22, height: 13, y: 33 };
       return { width: 26, height: 24, y };
     }
     return { width: 30, height: 24, y: isLiquid(this.recipe.material) && this.recipe.state !== "vortex" ? 39 : 32 };
+  }
+
+  get smoothMotion() {
+    return this.recipe.kind === "action" ? this.recipe.action === "vortex" :
+      this.recipe.kind === "ball" && this.recipe.state === "vortex";
+  }
+
+  interpolatedFrame(time: number) {
+    if (!this.motion) {
+      const current = this.frame(0);
+      this.motion = { at: time, before: current.balls, current };
+    }
+    let motion = this.motion;
+    const elapsed = time - motion.at;
+    if (elapsed >= vortexStepMs) {
+      const tick = this.tick;
+      const current = this.frame(1);
+      const before = this.tick > tick && current.balls.length === motion.current.balls.length ? motion.current.balls : current.balls;
+      motion = this.motion = {
+        at: elapsed < vortexStepMs * 2 ? motion.at + vortexStepMs : time,
+        before, current,
+      };
+    }
+    const progress = (time - motion.at) / vortexStepMs;
+    const balls = motion.current.balls.slice();
+    for (let i = 0; i < balls.length; i += BALL_FRAME_STRIDE) {
+      balls[i] = motion.before[i]! + (balls[i]! - motion.before[i]!) * progress;
+      balls[i + 1] = motion.before[i + 1]! + (balls[i + 1]! - motion.before[i + 1]!) * progress;
+    }
+    const loop = Math.max(0, this.tick - 1 + progress);
+    const opacity = Math.max(0, Math.min(1, loop / 3, (ballCycle - loop) / 3));
+    return { ...motion.current, balls, opacity, startedAt: motion.at };
   }
 
   frame(steps: number) {
@@ -322,13 +375,14 @@ export class SamplePreview {
       flashes.push({ kind: ReactionFlash.Laser, x: frame.beams[i]!, y: frame.beams[i + 1]!,
         ex: frame.beams[i + 2]!, ey: frame.beams[i + 3]!, strength: frame.beams[i + 4]!, until: this.tick });
     }
-    return { tiles: this.tiles, balls: frame.balls, flashes, trail: this.trail };
+    return { tiles: this.tiles, balls: frame.balls, flashes, trail: this.trail, flow: frame.flow };
   }
 }
 
 function sampleFlashDuration(kind: ReactionFlash) {
   if (kind === ReactionFlash.WaterShock || kind === ReactionFlash.Blast) return 16;
-  if (kind === ReactionFlash.Arc || kind === ReactionFlash.ArcSurge || kind === ReactionFlash.Poison || kind === ReactionFlash.Vortex) return 12;
+  if (kind === ReactionFlash.Arc || kind === ReactionFlash.ArcSurge) return 10;
+  if (kind === ReactionFlash.Poison) return 14;
   return 5;
 }
 
@@ -366,20 +420,13 @@ export function paintSampleFlashes(ctx: CanvasRenderingContext2D, frame: SampleF
       ctx.globalAlpha = .68;
       continue;
     }
-    if (flash.kind === ReactionFlash.Arc || flash.kind === ReactionFlash.ArcSurge || flash.kind === ReactionFlash.Laser) {
+    if (flash.kind === ReactionFlash.Laser) {
       ctx.globalAlpha = 1;
-      if (flash.kind === ReactionFlash.Laser) paintLaser(ctx, x, y, ex, ey, scale, flash.strength);
-      else paintArc(ctx, x, y, ex, ey, scale, flash.progress, flash.kind === ReactionFlash.ArcSurge);
+      paintLaser(ctx, x, y, ex, ey, scale, flash.strength);
       ctx.globalAlpha = .68;
       continue;
     }
-    if (flash.kind === ReactionFlash.Poison || flash.kind === ReactionFlash.Vortex) {
-      ctx.globalAlpha = 1;
-      if (flash.kind === ReactionFlash.Poison) paintPoison(ctx, x, y, ex, ey, scale, flash.progress ?? 0);
-      else paintVortex(ctx, x, y, Math.abs(ex - x), flash.progress ?? 0);
-      ctx.globalAlpha = .68;
-      continue;
-    }
+    if (flash.kind === ReactionFlash.Arc || flash.kind === ReactionFlash.ArcSurge || flash.kind === ReactionFlash.Poison) continue;
     ctx.strokeStyle = colors[flash.kind]!;
     ctx.lineWidth = Math.max(.85, scale * .16);
     ctx.beginPath();
@@ -393,15 +440,6 @@ export function paintSampleFlashes(ctx: CanvasRenderingContext2D, frame: SampleF
   ctx.restore();
 }
 
-function sampleLenses(lenses: number[], flashes: readonly SampleFlash[], x = 0, y = 0) {
-  for (let i = flashes.length - 1; i >= 0; i--) {
-    const flash = flashes[i]!;
-    if (flash.kind === ReactionFlash.Vortex) {
-      appendVortexLens(lenses, flash.x + x, flash.y + y, flash.ex - flash.x, flash.progress ?? 0);
-    }
-  }
-}
-
 export function drawSampleGallery(samples: readonly SamplePreview[], time: number, steps: number, format: Format = "matrix") {
   if (!samples.length) return;
   const { canvas, renderer } = viewAtlas(format);
@@ -412,12 +450,12 @@ export function drawSampleGallery(samples: readonly SamplePreview[], time: numbe
     const dpr = Math.min(1.65, window.devicePixelRatio || 1);
     const scale = Math.max(3, Math.min(48, Math.floor(Math.min(viewport.width / width, viewport.height / height) * dpr)));
     const pixels = { width: width * scale, height: height * scale };
-    const frame = sample.frame(steps);
-    renderer.update(new Uint16Array(2), frame.tiles, frame.balls);
-    const lenses: number[] = [];
-    sampleLenses(lenses, frame.flashes);
-    renderer.render({ x: TILE / 2, y, zoom: scale }, time, pixels, lenses);
-    sample.present({ source: canvas, x: 0, y: 0, ...pixels, time, scale, centerY: y, flashes: frame.flashes, trail: frame.trail });
+    const smooth = sample.smoothMotion && steps === 1;
+    const frame = smooth ? sample.interpolatedFrame(time) : { ...sample.frame(steps), opacity: 1, startedAt: time };
+    renderer.update(new Uint16Array(2), frame.tiles, frame.balls, smooth ? frame.flow : new Float32Array(0),
+      frame.startedAt, { start: frame.startedAt, duration: vortexStepMs });
+    renderer.render({ x: TILE / 2, y, zoom: scale }, time, pixels, frame.flashes);
+    sample.present({ source: canvas, x: 0, y: 0, ...pixels, time, scale, centerY: y, flashes: frame.flashes, trail: frame.trail, opacity: frame.opacity });
     return;
   }
   const { columns, scale } = formats[format];
@@ -425,7 +463,7 @@ export function drawSampleGallery(samples: readonly SamplePreview[], time: numbe
   const tiles = new Uint8Array(samples.length * TILE * TILE * 2);
   const coords = new Uint16Array(samples.length * 2);
   const balls: number[] = [];
-  const lenses: number[] = [];
+  const powerFlashes: PowerFlash[] = [];
   const effects: (readonly SampleFlash[])[] = [];
   const trails: (readonly { x: number; y: number }[])[] = [];
   samples.forEach((sample, index) => {
@@ -433,7 +471,11 @@ export function drawSampleGallery(samples: readonly SamplePreview[], time: numbe
     const y = Math.floor(index / columns) * TILE;
     const frame = sample.frame(steps);
     effects.push(frame.flashes);
-    sampleLenses(lenses, frame.flashes, x, y);
+    for (const flash of frame.flashes) {
+      if (flash.kind === ReactionFlash.Arc || flash.kind === ReactionFlash.ArcSurge || flash.kind === ReactionFlash.Poison) {
+        powerFlashes.push({ ...flash, x: x + flash.x, y: y + flash.y, ex: x + flash.ex, ey: y + flash.ey });
+      }
+    }
     trails.push(frame.trail);
     coords.set([x, y], index * 2);
     tiles.set(frame.tiles, index * TILE * TILE * 2);
@@ -444,7 +486,7 @@ export function drawSampleGallery(samples: readonly SamplePreview[], time: numbe
   const width = Math.min(samples.length, columns) * sampleSize;
   const height = Math.ceil(samples.length / columns) * sampleSize;
   renderer.update(coords, tiles, Float32Array.from(balls));
-  renderer.render({ x: width / (2 * scale), y: height / (2 * scale), zoom: scale }, time, { width, height }, lenses);
+  renderer.render({ x: width / (2 * scale), y: height / (2 * scale), zoom: scale }, time, { width, height }, powerFlashes);
   samples.forEach((sample, index) => {
     const { crop } = sample;
     const width = crop.width * scale;

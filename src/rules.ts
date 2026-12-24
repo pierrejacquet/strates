@@ -69,8 +69,8 @@ export enum Material { Air, Rock, Ice, Water, Lava, Steam, Adhesive, Elastic, So
 export const SHOCK_IMPACT = 10;
 export const NUGGET_IMPACT = SHOCK_IMPACT + 1;
 export const HEART_IMPACT = NUGGET_IMPACT + 1;
-export enum BallEffect { Fire = 1, Magnet = 2, Pierce = 4, Boost = 8, Split = 16, Water = 32, Frost = 64, Shock = 128, Ricochet = 256, Gravity = 512, Poison = 1024, Arc = 2048, Laser = 4096, Spin = 8192 }
-export enum ReactionFlash { Poison, Arc, Laser, Regrowth, Freeze, Melt, WaterShock, ArcSurge, Vortex, Blast }
+export enum BallEffect { Fire = 1, Magnet = 2, Pierce = 4, Boost = 8, Split = 16, Water = 32, Frost = 64, Shock = 128, Ricochet = 256, Gravity = 512, Poison = 1024, Arc = 2048, Laser = 4096, Spin = 8192, Vortex = 16384, VortexWide = 32768 }
+export enum ReactionFlash { Poison, Arc, Laser, Regrowth, Freeze, Melt, WaterShock, ArcSurge, Blast }
 
 export const materials = {
   [Material.Rock]: { name: "Roche", color: "#68647e", solid: true, heat: 30, hits: rockGrades[STANDARD_ROCK].hits },
@@ -117,6 +117,7 @@ export type NuggetOffer = { id: Action; upgrade?: PowerUpgrade };
 export type Rarity = "common" | "rare" | "legendary";
 export type DraftCard = { id: Action | keyof Lineage; upgrade?: PowerUpgrade; rarity: Rarity };
 export type PowerLoadout = Partial<Record<Power, { rank: number; equipped: boolean; baseRank?: number; upgrades?: PowerUpgrade[] }>>;
+export type DevSpecialties = Partial<Record<Power, PowerUpgrade[]>>;
 export type PowerVariants = Partial<Record<PowerUpgrade, { name: string; detail: string }>>;
 export const powerVariants: Partial<Record<Power, PowerVariants>> = {
   laser: {
@@ -252,6 +253,7 @@ export type WorkerInput =
   | { kind: "save"; silent?: boolean }
   | { kind: "fog"; disabled: boolean }
   | { kind: "dev-materials"; enabled: boolean }
+  | { kind: "dev-specialties"; choices: DevSpecialties | null }
   | ({ kind: "shoot" } & Shot)
   | { kind: "inspect"; x: number; y: number; request: number }
   | { kind: "build"; build: Build }
@@ -282,7 +284,7 @@ export type Stats = {
   debt: number;
 };
 export type WorkerOutput =
-  | { kind: "ready"; stats: Stats; build: Build; lineage: Lineage; resumed: boolean }
+  | { kind: "ready"; stats: Stats; build: Build; lineage: Lineage; resumed: boolean; devSpecialties?: DevSpecialties; fromDevSpecialties?: true }
   | { kind: "frame"; stats: Stats; coords: Uint16Array; tiles: Uint8Array; balls: Float32Array; impacts: Float32Array; flow: Float32Array; reactions: Float32Array; beams: Float32Array }
   | ({ kind: "inspect"; request: number } & PixelInspection)
   | { kind: "shot"; fired: boolean; stats: Stats; cost: number }

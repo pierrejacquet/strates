@@ -20,6 +20,37 @@ function lowest(tiles: Uint8Array, material: Material) {
 }
 
 describe("aperçus de Strates", () => {
+  it("montre l’eau et la vapeur converger vers une lentille qui suit la bille", () => {
+    const sample = new SamplePreview(surface(), { kind: "action", action: "vortex", upgrade: "range" });
+    const initial = sample.frame(0);
+    const ballX = initial.balls[0]!;
+    const cell = (tiles: Uint8Array, x: number, y: number) => (tiles[(y * TILE + x) * 2]! & 15) - 1;
+    expect(cell(initial.tiles, 33, 35)).toBe(Material.Water);
+    expect(cell(initial.tiles, 27, 30)).toBe(Material.Steam);
+    const first = sample.frame(1);
+    expect(cell(first.tiles, 32, 35)).toBe(Material.Water);
+    expect(cell(first.tiles, 28, 30)).toBe(Material.Steam);
+    const routes = Array.from({ length: first.flow.length / 5 }, (_, i) => Array.from(first.flow.slice(i * 5, i * 5 + 5)));
+    expect(routes).toEqual(expect.arrayContaining([[33, 35, 32, 35, Material.Water], [27, 30, 28, 30, Material.Steam]]));
+    const moving = sample.frame(10);
+    expect(moving.balls[0]).toBeGreaterThan(ballX + 1);
+    expect(moving.balls[3]! & BallEffect.VortexWide).toBeTruthy();
+  });
+
+  it("interpole le centre de la lentille entre deux pas et atténue le retour de la boucle", () => {
+    const sample = new SamplePreview(surface(), { kind: "action", action: "vortex", upgrade: "range" });
+    const first = sample.interpolatedFrame(0);
+    const second = sample.interpolatedFrame(50);
+    const middle = sample.interpolatedFrame(75);
+    const end = sample.interpolatedFrame(99);
+    expect(second.balls[0]).toBe(first.balls[0]);
+    expect(middle.balls[0]).toBeGreaterThan(second.balls[0]!);
+    expect(end.balls[0]).toBeGreaterThan(middle.balls[0]!);
+    for (let time = 100; time <= 2050; time += 50) sample.interpolatedFrame(time);
+    expect(sample.interpolatedFrame(2099).opacity).toBeLessThan(.02);
+    expect(sample.interpolatedFrame(2100).opacity).toBe(0);
+  });
+
   it("montre le gain de portée et la décharge de Surtension", () => {
     const base = new SamplePreview(surface(), { kind: "action", action: "arc" });
     const range = new SamplePreview(surface(), { kind: "action", action: "arc", upgrade: "range" });

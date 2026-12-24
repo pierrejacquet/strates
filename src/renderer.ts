@@ -1,4 +1,11 @@
-import { BALL_FRAME_STRIDE, BallEffect, HEART_TILE, HEIGHT, Material, SURFACE_HEIGHT, TILE, WIDTH, materials } from "./rules.js";
+import { BALL_FRAME_STRIDE, BallEffect, HEART_TILE, HEIGHT, Material, ReactionFlash, SURFACE_HEIGHT, TILE, WIDTH, materials } from "./rules.js";
+import { powerFragment, powerVertex } from "./power-shaders.js";
+import type { PowerFlash } from "./power-shaders.js";
+import { lensFragment, MAX_VISIBLE_LENSES } from "./lens-shader.js";
+import { DEFLECTION_SAMPLES, makeDeflectionTable } from "./lens-deflection.js";
+
+const MAX_POWER_FLASHES = 96;
+const deflectionTable = makeDeflectionTable();
 
 const terrainVertex = `#version 300 es
 void main() {
@@ -18,8 +25,6 @@ uniform float u_time;
 uniform bool u_no_fog;
 uniform bool u_open_air;
 uniform bool u_interpolate_flow;
-uniform int u_vortex_count;
-uniform vec4 u_vortices[4];
 uniform vec3 u_palette[${Material.Soft + 2}];
 out vec4 color;
 
@@ -78,16 +83,6 @@ float materialPattern(int id, vec2 p) {
 void main() {
   vec2 screen = vec2(gl_FragCoord.x, u_size.y - gl_FragCoord.y);
   vec2 world = (screen - u_origin) / u_scale + u_camera;
-  for (int i = 0; i < u_vortex_count; i++) {
-    vec4 lens = u_vortices[i];
-    vec2 delta = world - lens.xy;
-    float r = length(delta) / lens.z;
-    if (r >= 1.0) continue;
-    float bend = (1.0 - r) * lens.w;
-    float swirl = bend * 0.75;
-    world = lens.xy + mat2(cos(swirl), sin(swirl), -sin(swirl), cos(swirl)) * delta * (1.0 + bend * 0.75);
-    break;
-  }
   ivec2 pixel = ivec2(floor(world));
   float vignette = smoothstep(0.46, 0.78, length((screen / u_size - 0.5) * vec2(1.0, .63)));
   vec3 sky = vec3(0.042, 0.047, 0.075) + grain(floor(world)) * 0.018;
@@ -308,7 +303,7 @@ void main() {
   float outside = max(0.0, (distance - v_radius) / (1.0 - v_radius));
   vec2 petal = v_local / max(distance, 0.001) * outside;
   vec2 local = vec2(dot(petal, v_direction), dot(petal, vec2(-v_direction.y, v_direction.x)));
-  float bubble = v_effect == 0 ? outside : outside / wobble(v_local, u_time * 1.08);
+  float bubble = (v_effect & ${~(BallEffect.Vortex | BallEffect.VortexWide)}) == 0 ? outside : outside / wobble(v_local, u_time * 1.08);
   float halo = (1.0 - smoothstep(0.0, v_effect == 0 ? 0.62 : 0.74, bubble)) * (v_effect == 0 ? 0.58 : 0.62);
   if (u_preview) halo *= .35;
   else if (v_effect != 0) halo = max(halo, ring(bubble, .67, .073) * .31);
@@ -381,14 +376,19 @@ void main() {
     symbol = max(symbol, bend);
   }
   if ((v_effect & ${BallEffect.Poison}) != 0) {
-    float spore = dotMark(petal, vec2(.50, -.48), .12) + dotMark(petal, vec2(.28, -.66), .09);
-    signals += spore * vec3(.55, 1., .24);
-    symbol = max(symbol, spore);
+    float angle = atan(local.y, local.x);
+    float film = ring(outside, .60 + .065 * sin(angle * 5. + u_time * 4.), .10);
+    film *= .25 + .75 * pow(max(0., cos(angle * 2. - u_time * 3.)), 3.);
+    signals += film * vec3(.48, .92, .18);
+    symbol = max(symbol, film * .74);
   }
   if ((v_effect & ${BallEffect.Arc}) != 0) {
-    float arc = ring(local.x, .68 + .11 * sin(local.y * 22.), .05) * (1. - smoothstep(.35, .50, abs(local.y)));
-    signals += arc * vec3(.38, .92, 1.);
-    symbol = max(symbol, arc);
+    float angle = atan(local.y, local.x);
+    float teeth = abs(fract(angle * 2.37 + u_time * .65) - .5) * 2.;
+    float arc = ring(outside, .70 + .18 * teeth, .048) *
+      smoothstep(.31, .76, cos(angle * 3. + u_time * 5.));
+    signals += arc * vec3(.54, .85, 1.);
+    symbol = max(symbol, arc * .9);
   }
   if ((v_effect & ${BallEffect.Laser}) != 0) {
     float ray = (1. - smoothstep(.03, .1, abs(local.y))) * smoothstep(.27, .7, local.x);
@@ -413,21 +413,33 @@ void main() {
 export type Camera = { x: number; y: number; zoom: number };
 
 export class Renderer {
+  static classicLens = false;
   private readonly gl: WebGL2RenderingContext;
   private readonly terrain: WebGLProgram;
   private readonly ballProgram: WebGLProgram;
   private readonly flowProgram: WebGLProgram;
+  private readonly powerProgram: WebGLProgram;
+  private readonly lensProgram: WebGLProgram;
   private readonly texture: WebGLTexture;
   private readonly flowTexture: WebGLTexture;
   private readonly flowFramebuffer: WebGLFramebuffer;
+  private readonly sceneTexture: WebGLTexture;
+  private readonly sceneFramebuffer: WebGLFramebuffer;
   private readonly flowBuffer: WebGLBuffer;
   private readonly vector: WebGLBuffer;
+  private readonly powerBuffer: WebGLBuffer;
   private readonly terrainVao: WebGLVertexArrayObject;
   private readonly ballVao: WebGLVertexArrayObject;
   private readonly flowVao: WebGLVertexArrayObject;
+  private readonly powerVao: WebGLVertexArrayObject;
   private readonly terrainUniforms: Record<string, WebGLUniformLocation | null>;
   private readonly ballUniforms: Record<string, WebGLUniformLocation | null>;
   private readonly flowUniforms: Record<string, WebGLUniformLocation | null>;
+  private readonly powerUniforms: Record<string, WebGLUniformLocation | null>;
+  private readonly lensUniforms: Record<string, WebGLUniformLocation | null>;
+  private readonly powerData = new Float32Array(MAX_POWER_FLASHES * 6);
+  private readonly vortexCandidates: number[] = [];
+  private readonly visibleLenses = new Float32Array(MAX_VISIBLE_LENSES * 4);
   private ballCount = 0;
   private flowCount = 0;
   private flowTick = -1;
@@ -435,6 +447,8 @@ export class Renderer {
   private flowDuration = 19;
   private flowWidth = 1;
   private flowHeight = 1;
+  private sceneWidth = 0;
+  private sceneHeight = 0;
   fogDisabled = false;
 
   constructor(private readonly canvas: HTMLCanvasElement, private readonly mapWidth = WIDTH, private readonly mapHeight = HEIGHT, transparentAir = false) {
@@ -445,14 +459,20 @@ export class Renderer {
     this.terrain = this.program(terrainVertex, terrainFragment);
     this.ballProgram = this.program(ballVertex, ballFragment);
     this.flowProgram = this.program(flowVertex, flowFragment);
+    this.powerProgram = this.program(powerVertex, powerFragment);
+    this.lensProgram = this.program(terrainVertex, lensFragment);
     this.terrainVao = gl.createVertexArray()!;
     this.ballVao = gl.createVertexArray()!;
     this.flowVao = gl.createVertexArray()!;
+    this.powerVao = gl.createVertexArray()!;
     this.texture = gl.createTexture()!;
     this.flowTexture = gl.createTexture()!;
     this.flowFramebuffer = gl.createFramebuffer()!;
+    this.sceneTexture = gl.createTexture()!;
+    this.sceneFramebuffer = gl.createFramebuffer()!;
     this.flowBuffer = gl.createBuffer()!;
     this.vector = gl.createBuffer()!;
+    this.powerBuffer = gl.createBuffer()!;
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG8, mapWidth, mapHeight);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -479,6 +499,14 @@ export class Renderer {
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 20, 16);
     gl.vertexAttribDivisor(1, 1);
+    gl.bindVertexArray(this.powerVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.powerBuffer);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 24, 0);
+    gl.vertexAttribDivisor(0, 1);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 24, 16);
+    gl.vertexAttribDivisor(1, 1);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.flowTexture);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
@@ -487,11 +515,28 @@ export class Renderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.flowFramebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.flowTexture, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this.sceneTexture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneFramebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.sceneTexture, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.activeTexture(gl.TEXTURE3);
+    const deflectionTexture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, deflectionTexture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, DEFLECTION_SAMPLES, 1, 0, gl.RED, gl.FLOAT, deflectionTable);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.activeTexture(gl.TEXTURE0);
     const names = ["u_size", "u_origin", "u_camera", "u_scale"];
-    this.terrainUniforms = Object.fromEntries([...names, "u_time", "u_palette[0]", "u_no_fog", "u_interpolate_flow", "u_vortex_count", "u_vortices[0]"].map(name => [name, gl.getUniformLocation(this.terrain, name)]));
+    this.terrainUniforms = Object.fromEntries([...names, "u_time", "u_palette[0]", "u_no_fog", "u_interpolate_flow"].map(name => [name, gl.getUniformLocation(this.terrain, name)]));
     this.ballUniforms = Object.fromEntries([...names, "u_time"].map(name => [name, gl.getUniformLocation(this.ballProgram, name)]));
     this.flowUniforms = Object.fromEntries([...names, "u_progress"].map(name => [name, gl.getUniformLocation(this.flowProgram, name)]));
+    this.powerUniforms = Object.fromEntries(names.map(name => [name, gl.getUniformLocation(this.powerProgram, name)]));
+    this.lensUniforms = Object.fromEntries(["u_size", "u_scene", "u_deflection", "u_classic", "u_lens_count", "u_lenses[0]"].map(name => [name, gl.getUniformLocation(this.lensProgram, name)]));
     const palette = new Float32Array((Material.Soft + 2) * 3);
     for (const [id, material] of Object.entries(materials)) {
       const rgb = Number.parseInt(material.color.slice(1), 16);
@@ -503,6 +548,9 @@ export class Renderer {
     gl.uniform1i(gl.getUniformLocation(this.terrain, "u_flow"), 1);
     gl.useProgram(this.ballProgram);
     gl.uniform1i(gl.getUniformLocation(this.ballProgram, "u_preview"), Number(transparentAir));
+    gl.useProgram(this.lensProgram);
+    gl.uniform1i(this.lensUniforms.u_scene!, 2);
+    gl.uniform1i(this.lensUniforms.u_deflection!, 3);
   }
 
   private program(vertex: string, fragment: string) {
@@ -527,11 +575,13 @@ export class Renderer {
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.mapWidth, this.mapHeight, gl.RG, gl.UNSIGNED_BYTE, new Uint8Array(this.mapWidth * this.mapHeight * 2));
     this.ballCount = 0;
+    this.vortexCandidates.length = 0;
     this.flowCount = 0;
     this.flowTick = -1;
   }
 
-  update(coords: Uint16Array, tiles: Uint8Array, balls: Float32Array, flow?: Float32Array, tick = 0) {
+  update(coords: Uint16Array, tiles: Uint8Array, balls: Float32Array, flow?: Float32Array, tick = 0,
+    flowTiming?: { start: number; duration: number }) {
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     for (let i = 0; i < coords.length; i += 2) {
@@ -540,9 +590,17 @@ export class Renderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vector);
     gl.bufferData(gl.ARRAY_BUFFER, balls, gl.DYNAMIC_DRAW);
     this.ballCount = balls.length / BALL_FRAME_STRIDE;
+    this.vortexCandidates.length = 0;
+    for (let i = 0; i < balls.length; i += BALL_FRAME_STRIDE) {
+      const effect = balls[i + 3]!;
+      if (effect & BallEffect.Vortex) {
+        this.vortexCandidates.push(balls[i]!, balls[i + 1]!, effect & BallEffect.VortexWide ? 5.35 : 4.45);
+      }
+    }
     if (flow && tick !== this.flowTick) {
-      const now = performance.now();
-      if (this.flowStart) this.flowDuration = Math.max(17, Math.min(36, this.flowDuration * .72 + (now - this.flowStart) * .28));
+      const now = flowTiming?.start ?? performance.now();
+      if (flowTiming) this.flowDuration = flowTiming.duration;
+      else if (this.flowStart) this.flowDuration = Math.max(17, Math.min(36, this.flowDuration * .72 + (now - this.flowStart) * .28));
       this.flowTick = tick;
       this.flowStart = now;
       this.flowCount = flow.length / 5;
@@ -553,7 +611,7 @@ export class Renderer {
     }
   }
 
-  render(camera: Camera, time: number, surface?: { width: number; height: number }, vortices?: readonly number[]) {
+  render(camera: Camera, time: number, surface?: { width: number; height: number }, flashes: readonly PowerFlash[] = []) {
     const gl = this.gl;
     const ratio = surface ? 1 : Math.min(1.65, window.devicePixelRatio || 1);
     const width = surface?.width ?? Math.max(1, Math.round(this.canvas.clientWidth * ratio));
@@ -597,17 +655,84 @@ export class Renderer {
       gl.colorMask(true, true, true, true);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
+    const scale = camera.zoom * ratio;
+    const horizontal = width / (2 * scale);
+    const vertical = height / (2 * scale);
+    let lensCount = 0;
+    for (let i = 0; i < this.vortexCandidates.length && lensCount < MAX_VISIBLE_LENSES; i += 3) {
+      const x = this.vortexCandidates[i]!;
+      const y = this.vortexCandidates[i + 1]!;
+      const reach = this.vortexCandidates[i + 2]!;
+      if (Math.abs(x - camera.x) > horizontal + reach || Math.abs(y - camera.y) > vertical + reach) continue;
+      this.visibleLenses.set([
+        (x - camera.x) * scale + width / 2,
+        (camera.y - y) * scale + height / 2,
+        reach * scale,
+        .235,
+      ], lensCount++ * 4);
+    }
+    if (lensCount) {
+      if (width !== this.sceneWidth || height !== this.sceneHeight) {
+        this.sceneWidth = width;
+        this.sceneHeight = height;
+        gl.activeTexture(gl.TEXTURE2);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.activeTexture(gl.TEXTURE0);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.sceneFramebuffer);
+    }
     gl.useProgram(this.terrain);
     gl.bindVertexArray(this.terrainVao);
     view(this.terrainUniforms);
     gl.uniform1f(this.terrainUniforms.u_time!, time / 1000);
     gl.uniform1i(this.terrainUniforms.u_no_fog!, Number(this.fogDisabled));
     gl.uniform1i(this.terrainUniforms.u_interpolate_flow!, Number(interpolate));
-    gl.uniform1i(this.terrainUniforms.u_vortex_count!, (vortices?.length ?? 0) / 4);
-    if (vortices?.length) gl.uniform4fv(this.terrainUniforms["u_vortices[0]"]!, vortices);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    if (!this.ballCount) return;
+    if (lensCount) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, this.sceneFramebuffer);
+      gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      gl.useProgram(this.lensProgram);
+      gl.uniform2f(this.lensUniforms.u_size!, width, height);
+      gl.uniform1i(this.lensUniforms.u_classic!, Number(Renderer.classicLens));
+      gl.uniform1i(this.lensUniforms.u_lens_count!, lensCount);
+      gl.uniform4fv(this.lensUniforms["u_lenses[0]"]!, this.visibleLenses, 0, lensCount * 4);
+      gl.enable(gl.SCISSOR_TEST);
+      for (let i = 0; i < lensCount * 4; i += 4) {
+        const x = this.visibleLenses[i]!;
+        const y = this.visibleLenses[i + 1]!;
+        const radius = this.visibleLenses[i + 2]!;
+        const left = Math.max(0, Math.floor(x - radius));
+        const bottom = Math.max(0, Math.floor(y - radius));
+        const right = Math.min(width, Math.ceil(x + radius));
+        const top = Math.min(height, Math.ceil(y + radius));
+        if (right <= left || top <= bottom) continue;
+        gl.scissor(left, bottom, right - left, top - bottom);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+      gl.disable(gl.SCISSOR_TEST);
+    }
+    let flashCount = 0;
+    for (const { kind, x, y, ex, ey, progress } of flashes) {
+      if (flashCount >= MAX_POWER_FLASHES) break;
+      if (kind !== ReactionFlash.Arc && kind !== ReactionFlash.ArcSurge && kind !== ReactionFlash.Poison) continue;
+      if (Math.min(x, ex) > camera.x + horizontal + 2 || Math.max(x, ex) < camera.x - horizontal - 2 ||
+          Math.min(y, ey) > camera.y + vertical + 2 || Math.max(y, ey) < camera.y - vertical - 2) continue;
+      this.powerData.set([x, y, ex, ey, kind, progress ?? 0], flashCount++ * 6);
+    }
+    if (!this.ballCount && !flashCount) return;
     gl.enable(gl.BLEND);
+    if (flashCount) {
+      gl.useProgram(this.powerProgram);
+      gl.bindVertexArray(this.powerVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.powerBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, this.powerData, gl.DYNAMIC_DRAW, 0, flashCount * 6);
+      view(this.powerUniforms);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, flashCount);
+    }
+    if (!this.ballCount) return;
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(this.ballProgram);
     gl.bindVertexArray(this.ballVao);

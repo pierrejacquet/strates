@@ -241,7 +241,7 @@ describe("pépites et réactions", () => {
     expect(world.material[18 * TILE + 20]).toBe(Material.Steam);
     expect(world.material[20 * TILE + 17]).toBe(Material.Steam);
     expect(world.material.filter(cell => cell === Material.Water || cell === Material.Steam)).toHaveLength(3);
-    expect(world.frame().reactions[0]).toBe(ReactionFlash.Vortex);
+    expect(world.frame().balls[3]! & BallEffect.Vortex).toBeTruthy();
   });
 
   it("la corrosion vive de Morsure acide applique deux dégâts en six pas", () => {

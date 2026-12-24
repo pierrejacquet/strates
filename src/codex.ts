@@ -4,7 +4,7 @@ import {
 } from "./reaction-index.js";
 import type { BallState } from "./reaction-index.js";
 import { HEART_HITS, Material, actions, heatThresholds as heat, powerVariants, powers } from "./rules.js";
-import type { Power, PowerUpgrade } from "./rules.js";
+import type { DevSpecialties, Power, PowerUpgrade } from "./rules.js";
 import { ballGlyph, materialGlyph } from "./material-glyphs.js";
 
 type View = "ball" | "matter" | "specialties" | "balance";
@@ -65,7 +65,7 @@ function balancePage(page: number) {
     </dl><p>Les températures sont des unités internes. Dans l’atelier, l’inertie thermique aide la bille à garder sa température et la conductivité augmente l’échange au contact. Les réactions programmées suivent le contact physique. Les nouveaux solides ne s’ajoutent pas à l’objectif.</p>`;
 }
 
-export function createCodex(dialog: HTMLDialogElement) {
+export function createCodex(dialog: HTMLDialogElement, requestDevSpecialties: (choices: DevSpecialties | null) => void) {
   const tabs = dialog.querySelector<HTMLElement>(".codex-tabs")!;
   const note = dialog.querySelector<HTMLElement>("#codex-note")!;
   const matrix = dialog.querySelector<HTMLElement>("#codex-matrix")!;
@@ -78,6 +78,7 @@ export function createCodex(dialog: HTMLDialogElement) {
   };
   let view: View = "ball";
   let specialty: { power: Power; upgrade: PowerUpgrade } = { power: "shock", upgrade: "ring" };
+  let devSpecialties: DevSpecialties | undefined;
   let scene: SamplePreview;
   const thumbnails = new Map<Element, SamplePreview>();
   const visible = new Set<SamplePreview>();
@@ -91,6 +92,7 @@ export function createCodex(dialog: HTMLDialogElement) {
     }
   }, { root: matrix, rootMargin: "0px", threshold: .12 });
   let lastFrame = -Infinity;
+  let lastSmoothFrame = -Infinity;
 
   const recipe = (kind: "ball" | "matter", row: number, col: number) => kind === "ball"
     ? { kind, state: states[row]!, material: substances[col]! }
@@ -119,6 +121,10 @@ export function createCodex(dialog: HTMLDialogElement) {
     }
     scenePanel.style.setProperty("--mineral", actions[power].color);
     note.innerHTML = `<p class="specimen-pair">${axisLabel({ state: power, name: actions[power].name, color: actions[power].color })}</p><h3>${variant.name}</h3><p>${variant.detail}</p>`;
+    if (devSpecialties) {
+      const active = devSpecialties[power]?.includes(upgrade) === true;
+      note.insertAdjacentHTML("beforeend", `<button class="section-choice dev-specialty-control" data-dev-specialty aria-pressed="${active}">${active ? "Retirer de l’essai" : "Activer en jeu"}</button>`);
+    }
     scene = new SamplePreview(sceneCanvas, { kind: "action", action: power, upgrade });
     lastFrame = -Infinity;
   }
@@ -139,9 +145,10 @@ export function createCodex(dialog: HTMLDialogElement) {
       return;
     }
     if (view === "specialties") {
-      manual.innerHTML = specialtyGroups.map(({ power, choices }) =>
+      manual.innerHTML = `<button class="section-choice dev-specialty-control" data-dev-mode aria-pressed="${Boolean(devSpecialties)}" title="Essai temporaire sur une copie de la partie. Les tirs sont gratuits.">Essai Dev</button>` +
+        specialtyGroups.map(({ power, choices }) =>
         `<section class="specialty-group"><h3>${axisLabel({ state: power, name: actions[power].name, color: actions[power].color })}</h3><div>${choices.map(upgrade =>
-          `<button class="section-choice" data-power="${power}" data-upgrade="${upgrade}" aria-pressed="false">${powerVariants[power]![upgrade]!.name}</button>`).join("")}</div></section>`).join("");
+          `<button class="section-choice" data-power="${power}" data-upgrade="${upgrade}" data-testing="${Boolean(devSpecialties?.[power]?.includes(upgrade))}" aria-pressed="false">${powerVariants[power]![upgrade]!.name}</button>`).join("")}</div></section>`).join("");
       displaySpecialty(specialty.power, specialty.upgrade);
       return;
     }
@@ -195,16 +202,52 @@ export function createCodex(dialog: HTMLDialogElement) {
   };
   manual.onclick = event => {
     if (view !== "specialties") return;
+    if ((event.target as HTMLElement).closest("[data-dev-mode]")) {
+      requestDevSpecialties(devSpecialties ? null : {});
+      return;
+    }
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-upgrade]");
     if (button) displaySpecialty(button.dataset.power as Power, button.dataset.upgrade as PowerUpgrade);
   };
+  note.onclick = event => {
+    if (!devSpecialties || view !== "specialties" || !(event.target as HTMLElement).closest("[data-dev-specialty]")) return;
+    const { power, upgrade } = specialty;
+    const previous = devSpecialties[power] ?? [];
+    const selected = previous.includes(upgrade) ? previous.filter(id => id !== upgrade) : [...previous.slice(-1), upgrade];
+    requestDevSpecialties({ ...devSpecialties, [power]: selected });
+  };
   render();
   return {
+    setDevSpecialties(choices?: DevSpecialties) {
+      devSpecialties = choices;
+      if (view === "specialties") {
+        const scroll = manual.scrollTop;
+        const focus = document.activeElement instanceof HTMLElement ? document.activeElement.dataset : undefined;
+        render();
+        manual.scrollTop = scroll;
+        if (focus?.devMode !== undefined) manual.querySelector<HTMLButtonElement>("[data-dev-mode]")?.focus({ preventScroll: true });
+        if (focus?.devSpecialty !== undefined) note.querySelector<HTMLButtonElement>("[data-dev-specialty]")?.focus({ preventScroll: true });
+      }
+    },
+    showSpecialty(power: Power, upgrade: PowerUpgrade) {
+      specialty = { power, upgrade };
+      view = "specialties";
+      for (const button of tabs.querySelectorAll("[data-view]")) {
+        button.setAttribute("aria-pressed", String(button.getAttribute("data-view") === view));
+      }
+      render();
+    },
     resize() { lastFrame = -Infinity; },
     paint(now: number) {
-      if (!dialog.open || view === "balance" || now - lastFrame < 50) return;
+      if (!dialog.open || view === "balance") return;
+      const smooth = scene.smoothMotion && !reducedMotion.matches;
+      if (smooth && now - lastSmoothFrame >= 1000 / 90) {
+        lastSmoothFrame = now;
+        drawSampleGallery([scene], now, 1, "detail");
+      }
+      if (now - lastFrame < 50) return;
       const previews = Array.from(visible).filter(preview => !reducedMotion.matches || !stills.has(preview));
-      const drawScene = !reducedMotion.matches || !stills.has(scene);
+      const drawScene = !smooth && (!reducedMotion.matches || !stills.has(scene));
       if (!drawScene && !previews.length) return;
       lastFrame = now;
       const steps = reducedMotion.matches ? 14 : 1;

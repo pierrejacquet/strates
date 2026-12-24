@@ -5,7 +5,7 @@ import { drawAlchemyBench, drawCoreLens, drawCrystalBall, drawStrataArt } from "
 import type { CrystalFinish } from "./strata-art.js";
 import { controlGlyph, materialGlyph } from "./material-glyphs.js";
 import { createLensPainter } from "./lens-rim.js";
-import { appendVortexLens, paintArc, paintLaser, paintPoison, paintShockWave, paintVortex } from "./power-effects.js";
+import { paintLaser, paintShockWave } from "./power-effects.js";
 import { discoveryRarity } from "./nuggets.js";
 import { CardFoil } from "./card-foil.js";
 import { exportCampaignFile } from "./campaign-file.js";
@@ -16,7 +16,7 @@ import {
   BEAM_FRAME_STRIDE, HEART_CAVITY_RADIUS, HEART_IMPACT, HEART_REBUILD_MAX_RADIUS, HEART_REWARD, HEIGHT, MAX_GUIDE_LENGTH, MAX_ZOOM, MIN_DRAG, NUGGET_IMPACT, PIXEL_ZOOM, ReactionFlash, SHOCK_IMPACT, SHOT_COST, STARTING_CURRENCY, SURFACE_HEIGHT, WIDTH, Material, actions, heartRebuildRadius, initialLineage,
   actionMaterial, descentThreshold, impactRadius, isPower, layerProfile, launchRadius, launchSpeed, materialDensity, materials, powerEffects, powerVariants, rockGrades, shotBreakdown, shotRecoveryTicks, startingBuild, startingMaterials, upgrades,
 } from "./rules.js";
-import type { Action, Build, Lineage, PowerUpgrade, Stats, Terrain, WorkerInput, WorkerOutput } from "./rules.js";
+import type { Action, Build, DevSpecialties, Lineage, PowerUpgrade, Stats, Terrain, WorkerInput, WorkerOutput } from "./rules.js";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 app.innerHTML = `
@@ -41,6 +41,7 @@ app.innerHTML = `
       <button class="icon text-control" id="load-replay" hidden>${controlGlyph("save")} Ouvrir une sauvegarde</button>
       <input id="replay-file" type="file" accept=".strates" hidden>
       <button class="icon" id="dev-fog" aria-label="Dev · afficher le terrain caché" aria-pressed="false" title="Dev · basculer le brouillard">Dev</button>
+      <button class="icon text-control" id="leave-dev-specialties" aria-pressed="true" hidden>Quitter l’essai Dev</button>
       <button class="icon round-control" id="locate-heart" aria-label="Dev · zone de repousse du cœur" title="Zone de repousse · recliquer pour zoomer sur le cœur" hidden>${controlGlyph("heart")}</button>
       <button class="icon round-control" id="pause" aria-label="Pause" aria-pressed="false" title="Pause">${controlGlyph("pause")}</button>
       <button class="icon round-control" id="fullscreen" aria-label="Plein écran" title="Plein écran [F]">${controlGlyph("fullscreen")}</button>
@@ -166,7 +167,7 @@ const gameMenu = $<HTMLDialogElement>("game-menu");
 const descentMenu = $<HTMLDialogElement>("descent-menu");
 const nuggetMenu = $<HTMLDialogElement>("nugget-menu");
 const codex = $<HTMLDialogElement>("codex");
-const reactionGuide = createCodex(codex);
+const reactionGuide = createCodex(codex, requestDevSpecialties);
 const modalOpen = () => workshop.open || gameMenu.open || codex.open || descentMenu.open || nuggetMenu.open;
 document.querySelectorAll<HTMLCanvasElement>(".strata-art").forEach((canvas, i) => drawStrataArt(canvas, 431 + i * 277));
 const benchArt = $<HTMLCanvasElement>("bench-art");
@@ -195,6 +196,8 @@ const worker = new Worker(new URL("./engine.worker.ts", import.meta.url), { type
 const send = (payload: WorkerInput) => worker.postMessage(payload);
 const mode = new URLSearchParams(location.search);
 const replay = mode.has("relecture");
+const effectsPreview = mode.get("apercu") === "effets";
+Renderer.classicLens = effectsPreview && mode.get("lentille") === "classique";
 const benchCount = replay ? 0 : Number(mode.get("billes") ?? "0");
 const frameSamples: number[] = [];
 let sampleStart = Infinity;
@@ -203,6 +206,7 @@ try { renderer = new Renderer(terrain); } catch (error) {
   $("field-message").textContent = error instanceof Error ? error.message : String(error);
 }
 let devMaterials = false;
+let devSpecialties: DevSpecialties | undefined;
 let configPending = false;
 let marker: { x: number; y: number } | null = null;
 let nuggetFlashes: { x: number; y: number; time: number; count: number }[] = [];
@@ -463,7 +467,7 @@ function updateStats(stats: Stats) {
   const progressButton = $("open-nuggets");
   progressButton.hidden = !stats.level || !(waitingForDraft || hasChoices || nuggets);
   const requirements = draftRequirements(stats);
-  draftAvailable = !requirements;
+  draftAvailable = !requirements && !devSpecialties;
   if (!draftAvailable) draftPresented = false;
   for (const id of ["open-nuggets", "workshop-to-nuggets"]) {
     $(id).setAttribute("aria-disabled", String(Boolean(requirements)));
@@ -919,21 +923,7 @@ function drawReactionFlashes(time: number, width: number, height: number) {
     context.strokeStyle = colors[flash.kind]!;
     context.lineWidth = Math.min(3, Math.max(1, scene.zoom * .19));
     context.beginPath();
-    if (flash.kind === ReactionFlash.Arc || flash.kind === ReactionFlash.ArcSurge) {
-      context.globalAlpha = 1;
-      paintArc(context, from.x, from.y, to.x, to.y, scene.zoom, age, flash.kind === ReactionFlash.ArcSurge);
-      continue;
-    }
-    if (flash.kind === ReactionFlash.Poison) {
-      context.globalAlpha = 1;
-      paintPoison(context, from.x, from.y, to.x, to.y, scene.zoom, reduced ? .4 : age);
-      continue;
-    }
-    if (flash.kind === ReactionFlash.Vortex) {
-      context.globalAlpha = 1;
-      paintVortex(context, from.x, from.y, Math.abs(to.x - from.x), reduced ? .4 : age);
-      continue;
-    }
+    if (flash.kind === ReactionFlash.Arc || flash.kind === ReactionFlash.ArcSurge || flash.kind === ReactionFlash.Poison) continue;
     if (flash.kind === ReactionFlash.WaterShock || flash.kind === ReactionFlash.Blast) {
       context.globalAlpha = 1;
       const water = flash.kind === ReactionFlash.WaterShock;
@@ -1019,6 +1009,9 @@ worker.onmessage = ({ data }: MessageEvent<WorkerOutput>) => {
       waiting = false;
       shotPending = false;
       configPending = false;
+      devSpecialties = data.devSpecialties;
+      reactionGuide.setDevSpecialties(devSpecialties);
+      $("leave-dev-specialties").hidden = !devSpecialties;
       setFeedback("");
       marker = null;
       nuggetFlashes = [];
@@ -1033,8 +1026,8 @@ worker.onmessage = ({ data }: MessageEvent<WorkerOutput>) => {
       renderChain();
       renderBallStats();
       renderCatalog();
-      center();
-      $("status").textContent = replay ? "Relecture de la sauvegarde" : data.resumed ? "Partie reprise" : "";
+      if (!data.fromDevSpecialties) center();
+      $("status").textContent = devSpecialties ? "Essai Dev · tirs gratuits" : replay ? "Relecture de la sauvegarde" : data.resumed ? "Partie reprise" : "";
       $("field-message").hidden = true;
       if (benchCount > 0 && data.stats.level === 1) {
         sampleStart = performance.now() + 1500;
@@ -1210,15 +1203,12 @@ function animate(now: number) {
     send({ kind: "frame", view: { left: scene.x - halfWidth, right: scene.x + halfWidth, top: scene.y - halfHeight, bottom: scene.y + halfHeight } });
   }
   if (!workshop.open && !codex.open) {
-    const lenses: number[] = [];
-    if (!reduceMotion.matches) for (let i = reactionFlashes.length - 1; i >= 0 && lenses.length < 16; i--) {
-      const { kind, x, y, ex, time } = reactionFlashes[i]!;
-      if (kind !== ReactionFlash.Vortex) continue;
-      const point = screen(x, y);
-      if (point.x < -80 || point.x > overlay.clientWidth + 80 || point.y < -80 || point.y > overlay.clientHeight + 80) continue;
-      appendVortexLens(lenses, x, y, ex - x, (now - time) / 360);
-    }
-    renderer?.render(scene, now, undefined, lenses);
+    const flashes = reactionFlashes.flatMap(flash => {
+      if (flash.kind !== ReactionFlash.Arc && flash.kind !== ReactionFlash.ArcSurge && flash.kind !== ReactionFlash.Poison) return [];
+      const age = Math.max(0, (now - flash.time) / 360);
+      return age >= 1 ? [] : [{ ...flash, progress: reduceMotion.matches ? .28 + age * .65 : age }];
+    });
+    renderer?.render(scene, now, undefined, flashes);
     drawOverlay(now);
   }
   if (Math.floor(now / 250) !== Math.floor((now - averageFrame) / 250)) {
@@ -1439,6 +1429,12 @@ function openCodex() {
   reactionGuide.resize();
   syncPause();
 }
+function requestDevSpecialties(choices: DevSpecialties | null) {
+  if (!ready || configPending) return;
+  configPending = true;
+  send({ kind: "dev-specialties", choices });
+}
+$("leave-dev-specialties").onclick = () => requestDevSpecialties(null);
 $("open-codex").onclick = () => {
   if (!modalOpen()) openCodex();
 };
@@ -1656,5 +1652,10 @@ if (replay) {
   };
   paintPause();
 }
-send({ kind: "init", persist: !benchCount && !replay, ...(replay ? { replay: true } : {}) });
+send({ kind: "init", persist: !benchCount && !replay && !effectsPreview, ...(replay ? { replay: true } : {}) });
+if (effectsPreview) {
+  codex.dataset.effectPreview = "";
+  reactionGuide.showSpecialty("vortex", "range");
+  openCodex();
+}
 requestAnimationFrame(animate);

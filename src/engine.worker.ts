@@ -1,10 +1,11 @@
 /// <reference lib="webworker" />
 
 import { Simulation } from "./simulation.js";
+import type { CampaignSnapshot } from "./simulation.js";
 import { readCampaign, SaveConflict, writeCampaign } from "./campaign-store.js";
 import { readCampaignFile } from "./campaign-file.js";
-import { DEFAULT_MATTER_BUDGET } from "./rules.js";
-import type { WorkerInput, WorkerOutput } from "./rules.js";
+import { DEFAULT_MATTER_BUDGET, powerVariants, powers } from "./rules.js";
+import type { DevSpecialties, WorkerInput, WorkerOutput } from "./rules.js";
 
 const START_SEED = 593417;
 let engine = new Simulation();
@@ -29,13 +30,35 @@ let restartQueued = false;
 let storageConflict = false;
 let fogDisabled = false;
 let devMaterials = false;
+let devSpecialties: DevSpecialties | undefined;
+let devCheckpoint: { snapshot: CampaignSnapshot; dirty: boolean } | undefined;
 const interval = 1000 / 60;
 
-function ready(resumed = false) {
+function ready(resumed = false, fromDevSpecialties = false) {
   last = performance.now();
   elapsed = 0;
   matterBudget = DEFAULT_MATTER_BUDGET;
-  output({ kind: "ready", stats: engine.stats(), ...engine.configuration(), resumed });
+  output({ kind: "ready", stats: engine.stats(), ...engine.configuration(), resumed,
+    ...(devSpecialties ? { devSpecialties } : {}), ...(fromDevSpecialties ? { fromDevSpecialties: true } : {}) });
+}
+
+function setDevSpecialties(choices: DevSpecialties | null) {
+  if (!choices && !devCheckpoint) return;
+  if (devCheckpoint) {
+    engine.setDevSpecialties();
+    engine.restore(devCheckpoint.snapshot);
+    dirty = devCheckpoint.dirty;
+  } else devCheckpoint = { snapshot: engine.snapshot(), dirty };
+  devSpecialties = choices ? {} : undefined;
+  if (choices && devSpecialties) for (const power of powers) {
+    const variants = powerVariants[power];
+    if (!variants || !Array.isArray(choices[power])) continue;
+    const selected = [...new Set(choices[power])].filter(id => Object.hasOwn(variants, id)).slice(0, 2);
+    if (selected.length) devSpecialties[power] = selected;
+  }
+  engine.setDevSpecialties(devSpecialties);
+  if (!devSpecialties) devCheckpoint = undefined;
+  ready(false, true);
 }
 
 async function initialize(storage: boolean, replay = false) {
@@ -75,6 +98,7 @@ async function loadReplay(file: ArrayBuffer) {
     const snapshot = await readCampaignFile(file);
     const fresh = new Simulation();
     fresh.restore(snapshot);
+    devSpecialties = devCheckpoint = undefined;
     engine = fresh;
     paused = true;
     running = true;
@@ -88,6 +112,10 @@ async function loadReplay(file: ArrayBuffer) {
 
 async function save(manual: boolean) {
   if (!running || restarting || restartQueued || (!manual && !dirty)) return;
+  if (devCheckpoint) {
+    if (manual) output({ kind: "saved", ok: false, message: "Quitte l’essai Dev pour sauvegarder la partie." });
+    return;
+  }
   if (!persist) {
     if (manual) output({ kind: "saved", ok: false, message: "Sauvegarde locale indisponible." });
     return;
@@ -132,6 +160,7 @@ async function restart() {
     fresh.setDevMaterials(devMaterials);
     if (persist) revision = await writeCampaign(fresh.snapshot(), revision);
     engine = fresh;
+    devSpecialties = devCheckpoint = undefined;
     dirty = false;
     ready();
     output({ kind: "restarted", ok: true, message: "Nouvelle partie." });
@@ -160,6 +189,9 @@ scope.onmessage = ({ data }: MessageEvent<WorkerInput>) => {
       break;
     }
     case "inspect": output({ kind: "inspect", request: data.request, ...engine.inspect(data.x, data.y) }); break;
+    case "dev-specialties":
+      setDevSpecialties(data.choices);
+      break;
     case "dev-materials":
       devMaterials = data.enabled;
       engine.setDevMaterials(devMaterials);
