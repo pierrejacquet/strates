@@ -1,36 +1,44 @@
 # Strates
 
-Jeu de démolition élémentaire dans le navigateur. Explorez les couches, combinez les effets et trouvez le cœur enfoui.
+## Publication sur GitHub Pages
 
-Les sources sont maintenues dans `apps/elemental` du workspace Games. Depuis sa racine, `pnpm publish:strates` synchronise ce dépôt. Les modifications directes des fichiers générés peuvent bloquer la synchronisation.
+Ce dossier est le dépôt local de [Strates](https://github.com/pierrejacquet/strates). Depuis ce dossier, enregistrer les changements avec `git add` et `git commit`, puis lancer `git push origin main`.
 
-## Lancer le jeu
+Le workflow [GitHub Actions](.github/workflows/pages.yml) vérifie TypeScript, lance les tests et construit le site. Les tests sont actuellement informatifs. La compilation et la vérification TypeScript doivent réussir pour publier sur [GitHub Pages](https://pierrejacquet.github.io/strates/).
 
-Avec Node.js 24 et pnpm 11.25.0
+Dans **Settings → Pages**, la source est **GitHub Actions**. Une publication peut aussi être lancée depuis [Actions](https://github.com/pierrejacquet/strates/actions/workflows/pages.yml).
 
-```sh
-pnpm install
-pnpm dev
-```
+Jeu navigateur de démolition élémentaire. Le premier plateau est généré sur une grille de 4 096 × 2 560 cellules. Les solides d’origine font avancer le compteur. Les fluides et les solides produits par les réactions continuent de modifier le terrain.
 
-Ouvrez l’adresse affichée par Vite. WebGL 2 est requis.
+- `pnpm install` installe les dépendances, puis `pnpm dev` lance le jeu localement. Un navigateur avec WebGL2 est requis.
+- `pnpm build` produit le site statique dans `dist`.
+- `pnpm bench 180` mesure la simulation et la préparation des blocs dans Node, hors rendu et transferts du navigateur.
+- `pnpm bench:axes` rejoue le même tir vers le nord, le sud, l’est et l’ouest sur huit graines du plateau 2. Il compare le nombre de solides détruits et le temps passé dans les fluides.
+- `pnpm bench:progression` mesure la progression après un, trois ou six tirs d’ouverture non ciblés sur huit graines. Les hypothèses et les résultats sont dans [l’analyse de conception](DESIGN.md).
+- Ajouter `?billes=10000` à l’adresse locale déclenche une rafale de charge. Le HUD affiche les percentiles de durée d’image après 600 images mesurées.
 
-## Vérifier et construire
+Le bouton Codex ou la touche C ouvre le guide en jeu. Ses matrices animent les contacts bille–matière et les voisinages entre matières. Chaque vignette lance un petit terrain avec le moteur, les matériaux et le rendu du plateau. La matrice défile dans sa propre fenêtre et les flèches du clavier changent la case sélectionnée. L’onglet Équilibrage compare la couverture des règles et recense les réactions ajoutées. Les descriptions des réactions sont dans `src/reaction-index.ts` et leurs scènes dans `src/sample-gallery.ts`.
 
-```sh
-pnpm check
-pnpm test
-pnpm build
-```
+L’ouverture se joue librement. Chaque plateau cache un cœur enfoui dont la reconstruction trahit la proximité. Le noyau fait 13 cellules de diamètre et flotte dans une petite cavité. Ses différentes parties partagent une résistance de 18 points. Il reconstruit dans un rayon de 30 cellules, en roche dense près de lui et en roche dure en périphérie. Le venin empêche cette repousse sur les cellules touchées. Extraire le cœur arrête sa reconstruction, rapporte six pépites et ouvre **Descendre**. Le mode **Dev** montre le cœur et peut placer la caméra sur sa cavité. Tu peux aussi continuer à creuser le plateau. En descendant avant d’avoir tout déblayé, tu emportes les éclats, les passifs et le build, et repars sans les billes en vol. Le tir d’arrivée est offert et compte dans la progression du tarif.
 
-Le site statique est généré dans `dist/`.
+La roche occupe la majorité du plateau. Les poches de matière proviennent de lentilles irrégulières qui peuvent se chevaucher et se grouper. Une couche froide contient davantage de glace, et un plateau visqueux davantage de collant. Sur le grand plateau, le cœur est à au moins 870 cellules de la cavité initiale.
 
-## Déploiement sur GitHub Pages
+Les reflets dorés dans la roche signalent des pépites. Le premier tirage ✦ coûte 8 pépites. Le coût augmente de façon exponentielle. Le compteur affiche la réserve et le coût du prochain tirage. Dès que la réserve atteint ce coût, le tirage dépense les pépites requises et révèle jusqu’à trois cartes. Si tu fermes le tirage, ✦ permet de retrouver les mêmes cartes sans frais supplémentaires. Le choix de la carte est gratuit. Un effet s’attache définitivement à une matière rencontrée et les passifs s’appliquent à toute la bille. Un effet découvert ou renforcé donne droit à un tir d’essai.
 
-Le jeu est disponible sur [pierrejacquet.github.io/strates/](https://pierrejacquet.github.io/strates/). Le dépôt du jeu est indépendant du site de CV.
+Orage placé avant Laser allonge immédiatement la portée et la pénétration du rayon. Après activation, le rayon continu vaporise l’eau et chauffe la glace. La première surface de glace partage le rayon en deux branches atténuées. Le rayon transmis peut ouvrir un passage d’eau dans la glace. Une fois liés, Laser et Orage peuvent recevoir deux spécialisations chacun. Les cartes de spécialisation sont tirées parmi les trois offres habituelles. Laser peut gagner trois rayons à 120° avec Multiplication, de la portée ou de la puissance. Orage peut gagner de la portée, des arcs supplémentaires ou une cadence plus élevée. Le magnétisme entraîne les billes voisines en orbite et les met en rotation. Elles gardent leur vitesse dans le champ et leur rotation influence légèrement le rebond suivant.
 
-Dans **Settings → Pages → Build and deployment**, la source doit être **GitHub Actions**. Le workflow [pages.yml](.github/workflows/pages.yml) se déclenche à chaque push sur `main`. Il peut aussi être lancé depuis **Actions → Deploy Strates to GitHub Pages → Run workflow**.
+Le collant peut repousser depuis une cellule voisine chaude. La roche dense peut reformer des appuis et la glace peut reprendre sur l’eau encore froide. Un signal annonce le retour de la matière. Les reconstructions ne rapportent aucun éclat et ne changent pas l’objectif. Le venin interrompt la réparation.
 
-Le workflow installe les dépendances avec Node.js 24 et pnpm 11.25.0, vérifie TypeScript, lance les tests et construit `dist/`. Les tests sont actuellement informatifs et leurs échecs ne bloquent pas la publication. La vérification TypeScript et la compilation doivent réussir. Le dossier `dist/` est ensuite publié sur Pages.
+Cliquer dans une cavité révélée, tirer la souris dans le sens opposé au tir, puis relâcher. La bille part du point cliqué à la vitesse fixée par son rang. La touche B active la rafale en gardant la fronde tendue. Le premier tir coûte 8 éclats. Le surcoût suivant part de 6 éclats et croît de 1,7 % par tir. Le prix inclut aussi le build. Le compteur se conserve entre les plateaux. Un pixel d’objectif détruit rapporte un éclat. Survoler un matériau révélé affiche son type et sa résistance. La molette règle le zoom et les flèches déplacent la vue, avec une petite marge au-delà du plateau.
 
-Pour suivre une publication, consulter [les exécutions du workflow](https://github.com/pierrejacquet/strates/actions/workflows/pages.yml). Le dossier `dist/` est généré automatiquement et n’a pas à être versionné.
+La cavité et un fin liseré de paroi sont visibles au départ. Le brouillard se lève le long des trajets des billes et autour des blocs détruits ou fondus. L’eau repose au fond de lits irréguliers et descend en déplaçant la vapeur. La vitesse verticale des fluides dépend du dégagement local. Sur un fond ou sous un plafond plat, les cellules se stabilisent et peuvent glisser vers une ouverture à proximité. Dans un bassin connecté, l’eau redistribue aussi les cellules de surface vers les colonnes plus basses. Le rendu interpole les mouvements libres entre les pas de simulation sur le plateau. La lave enflamme une bille et fait bouillir l’eau à son contact. Elle se refroidit à chaque échange avec l’eau et finit par devenir de la roche. Quand une bille enflammée touche l’eau, le pixel touché se vaporise avant que la flamme s’éteigne. Une bouffée apparaît à la naissance de la vapeur si l’eau repose sur un solide. La vapeur remonte, courbe les trajectoires vers le haut à vitesse constante et peut se condenser au froid. Une bille en feu peut réchauffer la vapeur, qui peut à son tour faire fondre la glace. Les anciennes poches de gaz sec deviennent des poches de vapeur au chargement. Le feu laisse une traînée, et le feu et le givre se remplacent.
+
+Un impact de base endommage le pixel touché de face. Les dégâts autour de l’impact, y compris en diagonale, demandent une amélioration ou une réaction. La cavité de départ est entourée de roche à un coup. Ailleurs, la roche, la roche dure et la roche super dure demandent respectivement 1, 3 et 6 coups de base. Le survol indique la résistance restante. L’élastique augmente de 11 % la composante normale de la vitesse au rebond. Le collant ralentit la traversée et cède plus vite sous les impacts rapides. Une bille garde sa place dans le plateau sans limite de durée. Chaque étape de division s’applique à toutes les descendantes assez grandes pour se diviser. La bille de base rebondit sans gravité. Les fluides introduisent un axe vertical, et la réaction Gravité du tir accélère la bille dans la direction du lancement, même après un rebond.
+
+La touche Z ou le bouton ▦ zoome sur la dernière cellule survolée. La molette permet d’aller jusqu’à 96 pixels d’écran par cellule. Le diamètre initial du noyau correspond à un tiers du côté d’une cellule.
+
+Le terrain couvre la fenêtre. La touche F ou le bouton ⛶ active le plein écran natif si le navigateur l’autorise. Le bouton **Voir la surface** montre la pelouse et le ciel. La vapeur alimentée par une fissure ou un passage creusé jusqu’au ciel s’évacue du plateau. Survoler un pixel révélé indique sa résistance restante, sa densité et sa température en unités internes. La touche E ou le bouton Atelier ouvre les stats de la bille, les effets acquis et les réactions par matière. Les stats indiquent la valeur actuelle et le rang obtenu. Les rails se lisent de gauche à droite. On réordonne les effets avec les flèches ou en les faisant glisser sur le même rail. Échap ferme l’atelier.
+
+Le bouton ↓ sauvegarde localement le plateau, le brouillard, les billes en vol avec leur position, vitesse, état et effets actifs, ainsi que les éclats et l’atelier. L’enregistrement automatique s’effectue toutes les 30 secondes pendant une partie. La partie reprend sur la même adresse et dans le même profil navigateur. Le menu ☰ permet d’exporter la sauvegarde au format `.strates`. Le mode `?relecture=1` ouvre la sauvegarde du profil en pause et accepte un fichier exporté. Il désactive les écritures. Le menu ☰ permet de recommencer après confirmation. Les essais de charge utilisent une partie temporaire. Le bouton Dev affiche le terrain derrière le brouillard sans modifier l’exploration.
+
+Un matériau devient configurable après son premier contact avec une bille. Le tirage des Découvertes permet de choisir une amélioration permanente de la bille ou de lier un effet à une matière découverte. Les effets réagissent au contact de leur matière et restent liés à celle-ci. Chaque lentille de l’Atelier joue une démonstration et indique cette matière, ainsi que le rang et les spécialisations s’il y en a. Le bouton Dev révèle les matières pendant la session. Diviser, accélérer, magnétiser et la gravité agissent sur la bille selon leurs propres règles. Percer agit sur le collant. Le choc touche les solides et peut se propager dans l’eau. Le rebond sans perte se déclenche sur les surfaces qui renvoient la bille et conserve ses charges sur l’élastique. Les actions équipées et la puissance profitent aussi aux billes déjà en jeu. Le renforcement prélève sur chaque bille concernée la différence entre le nouveau coût d’amélioration en vol et le maximum déjà payé pour elle. Grossir s’acquiert une seule fois et augmente le diamètre des nouvelles billes.
