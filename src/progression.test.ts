@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { HEART_CAVITY_RADIUS, HEART_DIAMETER, HEART_HITS, HEART_REBUILD_RADIUS, Material, SURFACE_HEIGHT, TILE, actions, initialLineage, minimumHeartDistance, passiveThresholds, shotCost } from "./rules.js";
+import { HEART_CAVITY_RADIUS, HEART_DIAMETER, HEART_HITS, HEART_REBUILD_MAX_RADIUS, Material, SURFACE_HEIGHT, TILE, actions, initialLineage, minimumHeartDistance, passiveThresholds, shotCost } from "./rules.js";
 import type { CampaignSnapshot } from "./simulation.js";
 import { Simulation } from "./simulation.js";
 
@@ -65,11 +65,16 @@ describe("progression libre", () => {
     const wall = HEART_CAVITY_RADIUS + 1;
     const left = heart.index - wall;
     const right = heart.index + wall;
-    const distantX = x + HEART_REBUILD_RADIUS + 2;
+    const distantX = x >= HEART_REBUILD_MAX_RADIUS + 2
+      ? x - HEART_REBUILD_MAX_RADIUS - 2
+      : x + HEART_REBUILD_MAX_RADIUS + 2;
+    expect(distantX).toBeGreaterThanOrEqual(0);
+    expect(distantX).toBeLessThan(world.width);
     world.paintSample(x - wall - 1, y, 2, 1, Material.Rock, { grade: 1, heat: 30 });
     world.paintSample(x + wall, y, 2, 1, Material.Rock, { grade: 1, heat: 30 });
     world.paintSample(distantX, y, 1, 1, Material.Rock, { grade: 0, heat: 30 });
     world["chip"](distantX, y, 0, 1, false);
+    expect(world.material[y * world.width + distantX]).toBe(Material.Air);
     world["chip"](x - wall, y, 0, 12, false);
     expect(world.material[left]).toBe(Material.Air);
     const saved = world.snapshot();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BALL_FRAME_STRIDE, BEAM_FRAME_STRIDE, BallEffect, Material, NUGGET_IMPACT, ReactionFlash, TILE, initialLineage, isPower, liveBoostPrice } from "./rules.js";
+import { BALL_FRAME_STRIDE, BEAM_FRAME_STRIDE, BallEffect, Material, NUGGET_IMPACT, ReactionFlash, TILE, arcProfile, initialLineage, isPower, liveBoostPrice } from "./rules.js";
 import { Simulation } from "./simulation.js";
 
 describe("pépites et réactions", () => {
@@ -142,15 +142,20 @@ describe("pépites et réactions", () => {
   });
 
   it("étend effectivement la distance à laquelle Orage peut atteindre une paroi", () => {
-    const run = (range: boolean) => {
+    const run = (range: boolean, distance: number) => {
       const world = new Simulation(TILE, TILE);
-      world.paintSample(26, 22, 1, 1, Material.Rock, { grade: 1, heat: 30 });
+      const targetX = 20 + distance;
+      world.paintSample(targetX, 22, 1, 1, Material.Rock, { grade: 1, heat: 30 });
       world.addSampleBall(20.5, 22.5, .15, 0, ["arc"], undefined, range ? "range" : undefined);
       world.step();
-      return world.integrity[22 * TILE + 26];
+      return world.integrity[22 * TILE + targetX];
     };
-    expect(run(false)).toBe(3);
-    expect(run(true)).toBe(2);
+    const baseRange = arcProfile(1).range;
+    const extendedRange = arcProfile(1, ["range"]).range;
+    expect(run(false, baseRange - 1)).toBe(2);
+    expect(run(false, baseRange + 2)).toBe(3);
+    expect(run(true, baseRange + 2)).toBe(2);
+    expect(run(true, extendedRange + 2)).toBe(3);
   });
 
   it("suit la bille et traverse le bon bloc à chaque coin d’un rayon diagonal", () => {

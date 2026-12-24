@@ -4,7 +4,7 @@
 
 Ce dossier est le dépôt local de [Strates](https://github.com/pierrejacquet/strates). Depuis ce dossier, enregistrer les changements avec `git add` et `git commit`, puis lancer `git push origin main`.
 
-Le workflow [GitHub Actions](.github/workflows/pages.yml) vérifie TypeScript, lance les tests et construit le site. Les tests sont actuellement informatifs. La compilation et la vérification TypeScript doivent réussir pour publier sur [GitHub Pages](https://pierrejacquet.github.io/strates/).
+Le workflow [GitHub Actions](.github/workflows/pages.yml) vérifie TypeScript, lance les tests et construit le site. Ces vérifications doivent réussir pour publier sur [GitHub Pages](https://pierrejacquet.github.io/strates/).
 
 Dans **Settings → Pages**, la source est **GitHub Actions**. Une publication peut aussi être lancée depuis [Actions](https://github.com/pierrejacquet/strates/actions/workflows/pages.yml).
 
