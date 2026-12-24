@@ -1,5 +1,5 @@
 import {
-  ACCELERATION_LIMIT, ADHESIVE_MOBILITY, BALL_FRAME_STRIDE, BallEffect, HEIGHT, ICE_RESTITUTION, INITIAL_RADIUS, MAX_BALLS, MAX_SPEED, MIN_DRAG, MIN_LAVA_SPEED, MIN_RADIUS, MIN_WATER_SPEED, Material,
+  ACCELERATION_LIMIT, ADHESIVE_MOBILITY, BALL_FRAME_STRIDE, BALL_RESTITUTION, BallEffect, HEIGHT, ICE_RESTITUTION, INITIAL_RADIUS, MAX_BALLS, MAX_SPEED, MIN_DRAG, MIN_LAVA_SPEED, MIN_RADIUS, MIN_WATER_SPEED, Material,
   ADHESIVE_PIERCE_BASE, ELASTIC_RESTITUTION, FROZEN_ADHESIVE_HEAT, FULL_BOUNCES, GRAVITY_ACCELERATION, MAGNET_RANGE, MAGNET_TICKS, STEAM_HEAT_CAP, STEAM_HEAT_GAIN,
   ROCK_RESTITUTION, ROCK_STRESS_COLD, ROCK_STRESS_HOT, VORTEX_RANGE, VORTEX_RANGE_BONUS, WATER_SHOCK_CELLS, WATER_SHOCK_RANGE, WET_ADHESIVE_MOBILITY,
   NUGGET_IMPACT, ReactionFlash, SHOCK_IMPACT, STANDARD_ROCK, START_CAVITY_RADIUS, START_ROCK_RADIUS, STARTING_CURRENCY, heatThresholds, rockGrades,
@@ -7,7 +7,7 @@ import {
   DEFAULT_MATTER_BUDGET, MAX_ARC_RANGE, arcProfile, impactRadius, isPower, MAX_POWER_RANK, nuggetPool, pointsFor, powerVariants, powers, shotCost, startingBuild,
   HEART_CAVITY_RADIUS, HEART_DIAMETER, HEART_HITS, HEART_IMPACT, HEART_REBUILD_MIN_TICKS, HEART_REBUILD_PER_STEP, HEART_REBUILD_MAX_RADIUS, HEART_REWARD, HEART_TILE, SURFACE_HEIGHT, SURFACE_VENT_INTERVAL, heartRebuildRadius, minimumHeartDistance,
 } from "./rules.js";
-import type { Action, Build, ConfigurationResult, DevSpecialties, DraftCard, FieldView, Lineage, NuggetOffer, PixelInspection, PowerLoadout, PowerUpgrade, Shot, Stats, Terrain } from "./rules.js";
+import type { Action, Build, ConfigurationResult, DevSpecialties, DraftCard, FieldView, GameSettings, Lineage, NuggetOffer, PixelInspection, PowerLoadout, PowerUpgrade, Shot, Stats, Terrain } from "./rules.js";
 import { NUGGET_LAYOUT, discoveryRarity, nuggetDraft, nuggetSpecialization, placeNuggets, rollDiscoveryCards } from "./nuggets.js";
 import type { DraftDrought } from "./nuggets.js";
 import { generateBiomePatches } from "./terrain-generation.js";
@@ -70,6 +70,7 @@ const fogBrush = Array.from({ length: (2 * FOG_RADIUS + 1) ** 2 }, (_, i) => {
   return { dx, dy, light: Math.round(255 * (1 - Math.hypot(dx, dy) / (FOG_RADIUS + 1))) };
 }).filter(point => point.light > 0);
 const MAX_IMPACTS = 96;
+const MAX_BALL_COLLISION_CHECKS = 4096;
 const MAX_REACTION_FLASHES = 96;
 const LASER_STEAM_HEAT = 185;
 const LASER_DAMAGE_INTERVAL = 18;
@@ -174,6 +175,9 @@ export class Simulation {
   private readonly magnetX = new Float32Array(MAX_BALLS);
   private readonly magnetY = new Float32Array(MAX_BALLS);
   private readonly magnetSpin = new Float32Array(MAX_BALLS);
+  private readonly previousX = new Float32Array(MAX_BALLS);
+  private readonly previousY = new Float32Array(MAX_BALLS);
+  private ballCollisions = false;
   private readonly stamped: Uint16Array;
   private readonly active: Uint8Array;
   private readonly dirty = new Set<number>();
@@ -843,6 +847,10 @@ export class Simulation {
   setDevSpecialties(choices?: DevSpecialties) {
     this.devSpecialties = choices;
     if (choices) for (const ball of this.balls) this.applyDevSpecialties(ball);
+  }
+
+  setGameSettings(settings: GameSettings) {
+    this.ballCollisions = settings.ballCollisions;
   }
 
   private applyDevSpecialties(ball: Ball) {
@@ -2333,6 +2341,11 @@ export class Simulation {
     this.advanceVortices();
     const w = this.width;
     const h = this.height;
+    for (let i = 0; i < this.balls.length; i++) {
+      const ball = this.balls[i]!;
+      this.previousX[i] = ball.x;
+      this.previousY[i] = ball.y;
+    }
     for (const ball of this.balls) {
       if (ball.gravity) {
         const gravity = GRAVITY_ACCELERATION * (this.preview ? 5 : 1);
@@ -2473,13 +2486,131 @@ export class Simulation {
       }
       if (ball.laserActive) this.updateLaser(ball);
     }
-    for (const child of this.children) this.balls.push(child);
+    for (const child of this.children) {
+      const index = this.balls.length;
+      this.balls.push(child);
+      this.previousX[index] = child.x;
+      this.previousY[index] = child.y;
+    }
     this.children.length = 0;
+    this.resolveBallCollisions();
     this.matterStep(zoneBudget);
     this.advanceCorrosion();
     this.advanceRegrowth();
     const elapsed = performance.now() - begin;
     this.tickMs += (elapsed - this.tickMs) * 0.1;
+  }
+
+  private resolveBallCollisions() {
+    const balls = this.balls;
+    const count = balls.length;
+    if (!this.ballCollisions || count < 2) return;
+    let maxRadius = 0;
+    let maxDisplacement = 0;
+    for (let i = 0; i < count; i++) {
+      const ball = balls[i]!;
+      if (ball.r > maxRadius) maxRadius = ball.r;
+      const displacement = Math.hypot(ball.x - this.previousX[i]!, ball.y - this.previousY[i]!);
+      if (displacement > maxDisplacement) maxDisplacement = displacement;
+    }
+    if (maxRadius <= 0) return;
+    const cell = Math.max(1, 2 * maxRadius + 2 * maxDisplacement);
+    const columns = Math.max(1, Math.ceil(this.width / cell));
+    const bins = new Map<number, number[]>();
+    for (let i = 0; i < count; i++) {
+      const cx = Math.max(0, Math.min(columns - 1, Math.floor(this.previousX[i]! / cell)));
+      const cy = Math.max(0, Math.floor(this.previousY[i]! / cell));
+      const key = cy * columns + cx;
+      const bin = bins.get(key);
+      if (bin) bin.push(i);
+      else bins.set(key, [i]);
+    }
+    let checks = 0;
+    collisions: for (let i = 0; i < count; i++) {
+      const cx = Math.max(0, Math.min(columns - 1, Math.floor(this.previousX[i]! / cell)));
+      const cy = Math.max(0, Math.floor(this.previousY[i]! / cell));
+      for (let oy = -1; oy <= 1; oy++) {
+        if (cy + oy < 0) continue;
+        for (let ox = -1; ox <= 1; ox++) {
+          if (cx + ox < 0 || cx + ox >= columns) continue;
+          const bin = bins.get((cy + oy) * columns + cx + ox);
+          if (!bin) continue;
+          for (const j of bin) {
+            if (j <= i) continue;
+            if (++checks > MAX_BALL_COLLISION_CHECKS) break collisions;
+            this.collideBalls(i, j);
+          }
+        }
+      }
+    }
+  }
+
+  private collideBalls(i: number, j: number) {
+    const a = this.balls[i]!;
+    const b = this.balls[j]!;
+    const radius = a.r + b.r;
+    const d0x = this.previousX[j]! - this.previousX[i]!;
+    const d0y = this.previousY[j]! - this.previousY[i]!;
+    const d1x = b.x - a.x;
+    const d1y = b.y - a.y;
+    const mx = d1x - d0x;
+    const my = d1y - d0y;
+    let nx: number;
+    let ny: number;
+    const startDistanceSquared = d0x * d0x + d0y * d0y;
+    if (startDistanceSquared <= radius * radius) {
+      const distance = Math.sqrt(startDistanceSquared);
+      if (distance > 1e-6) {
+        nx = d0x / distance;
+        ny = d0y / distance;
+      } else {
+        const rvx = b.vx - a.vx;
+        const rvy = b.vy - a.vy;
+        const speed = Math.hypot(rvx, rvy);
+        if (speed > 1e-6) { nx = rvx / speed; ny = rvy / speed; }
+        else { nx = 1; ny = 0; }
+      }
+    } else {
+      const quadratic = mx * mx + my * my;
+      if (quadratic <= 1e-12) return;
+      const linear = 2 * (d0x * mx + d0y * my);
+      const constant = startDistanceSquared - radius * radius;
+      const discriminant = linear * linear - 4 * quadratic * constant;
+      if (discriminant < 0) return;
+      const time = (-linear - Math.sqrt(discriminant)) / (2 * quadratic);
+      if (time < 0 || time > 1) return;
+      const cx = d0x + mx * time;
+      const cy = d0y + my * time;
+      const distance = Math.hypot(cx, cy);
+      if (distance <= 1e-6) return;
+      nx = cx / distance;
+      ny = cy / distance;
+    }
+    const rvx = b.vx - a.vx;
+    const rvy = b.vy - a.vy;
+    const normalSpeed = rvx * nx + rvy * ny;
+    const invMassA = 1 / (a.r * a.r);
+    const invMassB = 1 / (b.r * b.r);
+    if (normalSpeed < 0) {
+      const impulse = -(1 + BALL_RESTITUTION) * normalSpeed / (invMassA + invMassB);
+      a.vx -= impulse * nx * invMassA;
+      a.vy -= impulse * ny * invMassA;
+      b.vx += impulse * nx * invMassB;
+      b.vy += impulse * ny * invMassB;
+      const speedA = Math.hypot(a.vx, a.vy);
+      if (speedA > MAX_SPEED) { a.vx *= MAX_SPEED / speedA; a.vy *= MAX_SPEED / speedA; }
+      const speedB = Math.hypot(b.vx, b.vy);
+      if (speedB > MAX_SPEED) { b.vx *= MAX_SPEED / speedB; b.vy *= MAX_SPEED / speedB; }
+    }
+    const endAlongNormal = d1x * nx + d1y * ny;
+    const push = radius - endAlongNormal;
+    if (push <= 0) return;
+    const shareA = invMassA / (invMassA + invMassB);
+    const shareB = invMassB / (invMassA + invMassB);
+    a.x = Math.max(.001, Math.min(this.width - .001, a.x - nx * push * shareA));
+    a.y = Math.max(.001, Math.min(this.height - .001, a.y - ny * push * shareA));
+    b.x = Math.max(.001, Math.min(this.width - .001, b.x + nx * push * shareB));
+    b.y = Math.max(.001, Math.min(this.height - .001, b.y + ny * push * shareB));
   }
 
   private hasAreaDamage(ball: Ball) {

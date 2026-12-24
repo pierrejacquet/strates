@@ -4,8 +4,9 @@ import { Simulation } from "./simulation.js";
 import type { CampaignSnapshot } from "./simulation.js";
 import { readCampaign, SaveConflict, writeCampaign } from "./campaign-store.js";
 import { readCampaignFile } from "./campaign-file.js";
-import { DEFAULT_MATTER_BUDGET, powerVariants, powers } from "./rules.js";
-import type { DevSpecialties, WorkerInput, WorkerOutput } from "./rules.js";
+import { DEFAULT_MATTER_BUDGET, DEFAULT_SETTINGS, powerVariants, powers } from "./rules.js";
+import type { DevSpecialties, GameSettings, WorkerInput, WorkerOutput } from "./rules.js";
+import { normalizeSettings } from "./settings.js";
 
 const START_SEED = 593417;
 let engine = new Simulation();
@@ -32,6 +33,7 @@ let fogDisabled = false;
 let devMaterials = false;
 let devSpecialties: DevSpecialties | undefined;
 let devCheckpoint: { snapshot: CampaignSnapshot; dirty: boolean } | undefined;
+let gameSettings: GameSettings = { ...DEFAULT_SETTINGS };
 const interval = 1000 / 60;
 
 function ready(resumed = false, fromDevSpecialties = false) {
@@ -61,12 +63,18 @@ function setDevSpecialties(choices: DevSpecialties | null) {
   ready(false, true);
 }
 
-async function initialize(storage: boolean, replay = false) {
+function applyGameSettings(settings: GameSettings) {
+  gameSettings = normalizeSettings(settings);
+  engine.setGameSettings(gameSettings);
+}
+
+async function initialize(storage: boolean, replay = false, settings: GameSettings = DEFAULT_SETTINGS) {
   if (initialized) return;
   initialized = true;
   persist = storage && !replay;
   canLoadReplay = replay;
   paused = replay;
+  applyGameSettings(settings);
   let resumed = false;
   let warning = "";
   try {
@@ -97,6 +105,7 @@ async function loadReplay(file: ArrayBuffer) {
     await startup;
     const snapshot = await readCampaignFile(file);
     const fresh = new Simulation();
+    fresh.setGameSettings(gameSettings);
     fresh.restore(snapshot);
     devSpecialties = devCheckpoint = undefined;
     engine = fresh;
@@ -158,6 +167,7 @@ async function restart() {
     fresh.load(seed === (engine.seed || 1) ? seed % 0xffff_ffff + 1 : seed);
     fresh.setFogDisabled(fogDisabled);
     fresh.setDevMaterials(devMaterials);
+    fresh.setGameSettings(gameSettings);
     if (persist) revision = await writeCampaign(fresh.snapshot(), revision);
     engine = fresh;
     devSpecialties = devCheckpoint = undefined;
@@ -173,7 +183,8 @@ async function restart() {
 }
 
 scope.onmessage = ({ data }: MessageEvent<WorkerInput>) => {
-  if (data.kind === "init") { startup ??= initialize(data.persist, data.replay); return; }
+  if (data.kind === "init") { startup ??= initialize(data.persist, data.replay, data.settings); return; }
+  if (data.kind === "settings") { applyGameSettings(data.settings); return; }
   if (data.kind === "replay-file") { void loadReplay(data.file); return; }
   if (!running) return;
   if ((restarting || restartQueued) && data.kind !== "pause" && data.kind !== "frame") return;

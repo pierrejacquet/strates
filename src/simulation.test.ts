@@ -978,4 +978,28 @@ describe("plateau élémentaire", () => {
     game.setFogDisabled(false);
     expect(game.inspect(20, 20).material).toBeNull();
   });
+
+  it("fait rebondir les billes entre elles quand les collisions sont activées", () => {
+    const game = new Simulation(TILE, TILE);
+    game.addSampleBall(20, 20, 5, 0, [], .2);
+    game.addSampleBall(23, 20, -5, 0, [], .2);
+    game.setGameSettings({ ballCollisions: true });
+    game.step();
+    const [left, right] = game.balls;
+    expect(left!.vx).toBeLessThan(0);
+    expect(right!.vx).toBeGreaterThan(0);
+    expect(right!.x - left!.x).toBeCloseTo(.4, 4);
+  });
+
+  it("laisse les billes se traverser quand les collisions sont désactivées", () => {
+    const game = new Simulation(TILE, TILE);
+    game.addSampleBall(20, 20, 5, 0, [], .2);
+    game.addSampleBall(23, 20, -5, 0, [], .2);
+    game.setGameSettings({ ballCollisions: false });
+    game.step();
+    const [first, second] = game.balls;
+    expect(first!.vx).toBe(5);
+    expect(second!.vx).toBe(-5);
+    expect(first!.x).toBeGreaterThan(second!.x);
+  });
 });

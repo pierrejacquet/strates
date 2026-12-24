@@ -26,6 +26,7 @@ export const WATER_SHOCK_RANGE = 6;
 export const ROCK_STRESS_HOT = 84;
 export const ROCK_STRESS_COLD = 14;
 export const ROCK_RESTITUTION = 0.91;
+export const BALL_RESTITUTION = 0.92;
 export const FULL_BOUNCES = 3;
 export const ADHESIVE_PIERCE_BASE = 1;
 export const MAGNET_RANGE = 64;
@@ -248,8 +249,12 @@ export function shotBreakdown(build: Build, lineage: Lineage, shotsFired: number
 export const shotCost = (build: Build, lineage: Lineage, shotsFired = 0, loadout: PowerLoadout = {}) => shotBreakdown(build, lineage, shotsFired, loadout).total;
 export type ConfigurationResult = { ok: true; charge: number } | { ok: false; message: string };
 
+export type GameSettings = { ballCollisions: boolean };
+export const DEFAULT_SETTINGS: GameSettings = { ballCollisions: true };
+
 export type WorkerInput =
-  | { kind: "init"; persist: boolean; replay?: boolean }
+  | { kind: "init"; persist: boolean; replay?: boolean; settings?: GameSettings }
+  | { kind: "settings"; settings: GameSettings }
   | { kind: "replay-file"; file: ArrayBuffer }
   | { kind: "restart" }
   | { kind: "save"; silent?: boolean }

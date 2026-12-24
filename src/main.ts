@@ -10,13 +10,14 @@ import { discoveryRarity } from "./nuggets.js";
 import { CardFoil } from "./card-foil.js";
 import { exportCampaignFile } from "./campaign-file.js";
 import { readCampaign } from "./campaign-store.js";
+import { readSettings, writeSettings } from "./settings.js";
 import { Renderer } from "./renderer.js";
 import type { Camera } from "./renderer.js";
 import {
-  BEAM_FRAME_STRIDE, HEART_CAVITY_RADIUS, HEART_IMPACT, HEART_REBUILD_MAX_RADIUS, HEART_REWARD, HEIGHT, MAX_GUIDE_LENGTH, MAX_ZOOM, MIN_DRAG, NUGGET_IMPACT, PIXEL_ZOOM, ReactionFlash, SHOCK_IMPACT, SHOT_COST, STARTING_CURRENCY, SURFACE_HEIGHT, WIDTH, Material, actions, heartRebuildRadius, initialLineage,
+  BEAM_FRAME_STRIDE, DEFAULT_SETTINGS, HEART_CAVITY_RADIUS, HEART_IMPACT, HEART_REBUILD_MAX_RADIUS, HEART_REWARD, HEIGHT, MAX_GUIDE_LENGTH, MAX_ZOOM, MIN_DRAG, NUGGET_IMPACT, PIXEL_ZOOM, ReactionFlash, SHOCK_IMPACT, SHOT_COST, STARTING_CURRENCY, SURFACE_HEIGHT, WIDTH, Material, actions, heartRebuildRadius, initialLineage,
   actionMaterial, descentThreshold, impactRadius, isPower, layerProfile, launchRadius, launchSpeed, materialDensity, materials, powerEffects, powerVariants, rockGrades, shotBreakdown, shotRecoveryTicks, startingBuild, startingMaterials, upgrades,
 } from "./rules.js";
-import type { Action, Build, DevSpecialties, Lineage, PowerUpgrade, Stats, Terrain, WorkerInput, WorkerOutput } from "./rules.js";
+import type { Action, Build, DevSpecialties, GameSettings, Lineage, PowerUpgrade, Stats, Terrain, WorkerInput, WorkerOutput } from "./rules.js";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 app.innerHTML = `
@@ -89,8 +90,20 @@ app.innerHTML = `
       <div id="game-menu-main">
         <h2>Partie</h2>
         <button id="resume-game" class="primary">Reprendre</button>
+        <button id="open-settings" class="icon text-control">Paramètres</button>
         <button id="export-save" class="icon text-control">Exporter la sauvegarde</button>
         <button id="ask-restart" class="icon text-control">Recommencer</button>
+      </div>
+      <div id="settings-panel" hidden>
+        <h2>Paramètres</h2>
+        <label class="setting-toggle">
+          <input id="setting-ball-collisions" type="checkbox">
+          <span><strong>Collisions entre billes</strong><small>Les billes rebondissent les unes contre les autres au lieu de se traverser.</small></span>
+        </label>
+        <div class="confirm-actions">
+          <button id="reset-settings" class="icon text-control">Par défaut</button>
+          <button id="close-settings" class="primary">Retour</button>
+        </div>
       </div>
       <div id="restart-confirmation" hidden>
         <h2>Recommencer la partie ?</h2>
@@ -194,6 +207,7 @@ const build: Build = structuredClone(startingBuild);
 const lineage: Lineage = { ...initialLineage };
 const worker = new Worker(new URL("./engine.worker.ts", import.meta.url), { type: "module" });
 const send = (payload: WorkerInput) => worker.postMessage(payload);
+let gameSettings = readSettings();
 const mode = new URLSearchParams(location.search);
 const replay = mode.has("relecture");
 const effectsPreview = mode.get("apercu") === "effets";
@@ -1242,19 +1256,44 @@ descentMenu.onclose = syncPause;
 $("locate").onclick = () => send({ kind: "locate" });
 $("recenter").onclick = center;
 $("pixel-zoom").onclick = togglePixelZoom;
-function showRestartConfirmation(confirm: boolean) {
-  $("game-menu-main").hidden = confirm;
-  $("restart-confirmation").hidden = !confirm;
+function showMenuPanel(panel: "main" | "restart" | "settings") {
+  $("game-menu-main").hidden = panel !== "main";
+  $("restart-confirmation").hidden = panel !== "restart";
+  $("settings-panel").hidden = panel !== "settings";
   $("menu-status").textContent = "";
-  $(confirm ? "cancel-restart" : "resume-game").focus();
+  if (panel === "restart") $("cancel-restart").focus();
+  else if (panel === "settings") $<HTMLInputElement>("setting-ball-collisions").focus();
+  else $("resume-game").focus();
+}
+function showRestartConfirmation(confirm: boolean) {
+  showMenuPanel(confirm ? "restart" : "main");
+}
+function syncSettingsUI() {
+  $<HTMLInputElement>("setting-ball-collisions").checked = gameSettings.ballCollisions;
+}
+function updateSettings(next: GameSettings) {
+  gameSettings = { ...next };
+  writeSettings(gameSettings);
+  syncSettingsUI();
+  send({ kind: "settings", settings: gameSettings });
 }
 $("open-menu").onclick = () => {
   if (!ready || gameMenu.open) return;
   gameMenu.showModal();
-  showRestartConfirmation(false);
+  syncSettingsUI();
+  showMenuPanel("main");
   syncPause();
 };
 $("resume-game").onclick = () => gameMenu.close();
+$("open-settings").onclick = () => {
+  syncSettingsUI();
+  showMenuPanel("settings");
+};
+$("close-settings").onclick = () => showMenuPanel("main");
+$("reset-settings").onclick = () => updateSettings(DEFAULT_SETTINGS);
+$<HTMLInputElement>("setting-ball-collisions").onchange = event => {
+  updateSettings({ ...gameSettings, ballCollisions: (event.target as HTMLInputElement).checked });
+};
 $("export-save").onclick = async () => {
   const button = $<HTMLButtonElement>("export-save");
   button.disabled = true;
@@ -1287,6 +1326,7 @@ $("confirm-restart").onclick = () => {
 };
 gameMenu.oncancel = event => {
   if (restartWaiting) event.preventDefault();
+  else if (!$("settings-panel").hidden) { event.preventDefault(); showMenuPanel("main"); }
   else if (!$("restart-confirmation").hidden) { event.preventDefault(); showRestartConfirmation(false); }
 };
 gameMenu.onclose = syncPause;
@@ -1652,7 +1692,7 @@ if (replay) {
   };
   paintPause();
 }
-send({ kind: "init", persist: !benchCount && !replay && !effectsPreview, ...(replay ? { replay: true } : {}) });
+send({ kind: "init", persist: !benchCount && !replay && !effectsPreview, settings: gameSettings, ...(replay ? { replay: true } : {}) });
 if (effectsPreview) {
   codex.dataset.effectPreview = "";
   reactionGuide.showSpecialty("vortex", "range");

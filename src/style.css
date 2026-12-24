@@ -97,6 +97,13 @@ kbd { border: 1px solid #50694375; padding: 2px 4px; font: 11px var(--mono); }
 .game-menu h2 { font-size: 23px; margin-bottom: 12px; }
 .game-menu p { font-size: 13px; color: #b6c4d2; }
 #game-menu-main > button { display: flex; width: 100%; margin-top: 8px; font-size: 14px; }
+.setting-toggle {
+  display: flex; align-items: flex-start; gap: 12px; margin-top: 10px; padding: 12px;
+  border: 1px solid #b7a37959; border-radius: 12px; background: #101a28a6; cursor: pointer;
+}
+.setting-toggle input { flex: none; width: 18px; height: 18px; margin: 2px 0 0; accent-color: #d9b56f; cursor: pointer; }
+.setting-toggle strong { display: block; color: #f0dfab; font: 700 14px/1.2 var(--display); }
+.setting-toggle small { display: block; margin-top: 4px; color: #b6c4d2; font: 12px/1.4 var(--mono); }
 .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .confirm-actions .icon { padding: 0 12px; font-size: 14px; }
 #menu-status:not(:empty) { margin-top: 12px; }
