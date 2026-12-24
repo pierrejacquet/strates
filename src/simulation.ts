@@ -31,7 +31,7 @@ type Ball = {
 };
 type Regrowth = { at: number; kind: Material.Adhesive | Material.Ice | Material.Rock; heart?: true; retries?: number };
 type Corrosion = { at: number; hops: number; damage?: number; delay?: number; from?: number };
-type Heart = { index: number; extracted: boolean; shape?: 1; maxHits?: number };
+type Heart = { index: number; extracted: boolean; shape?: 1; maxHits?: number; sweep?: number };
 const LEGACY_DRY_GAS = 9;
 const migrateMaterial = (material: Material | typeof LEGACY_DRY_GAS) =>
   material === LEGACY_DRY_GAS ? Material.Steam : material === Material.Soft ? Material.Rock : material;
@@ -76,6 +76,7 @@ const LASER_DAMAGE_INTERVAL = 18;
 const MAX_CORROSION = 384;
 const MAX_REGROWTH = 256;
 const MAX_HEART_REGROWTH = 8192;
+const HEART_SWEEP_PER_STEP = 640;
 const HEART_PATTERN = [
   "....1...1....",
   "...121.121...",
@@ -1267,17 +1268,7 @@ export class Simulation {
         this.recordImpact(x + .5, y + .5, NUGGET_IMPACT);
       }
     }
-    let heartRepair = false;
-    if (isSolid(previous) && !isSolid(material) && this.heart && !this.heart.extracted &&
-        this.regrowth.size < MAX_HEART_REGROWTH && !this.corrosion.has(index)) {
-      const reach = this.heartInfluence(x, y);
-      if (reach <= 1) {
-        heartRepair = true;
-        const tide = Math.sin(x * .18 + this.seed % 31) * Math.cos(y * .14);
-        this.regrowth.set(index, { kind: Material.Rock, heart: true, at: this.tickCount + HEART_REBUILD_MIN_TICKS + Math.floor(reach * 16 + (tide + 1) * 2) });
-        this.flash(ReactionFlash.Regrowth, x + .5, y + .5, x + .5, y + .5);
-      }
-    }
+    const heartRepair = isSolid(previous) && !isSolid(material) && this.queueHeartRegrowth(index, x, y);
     if (!heartRepair && this.level >= 1 && isSolid(previous) && !isSolid(material) &&
         this.regrowth.size < MAX_REGROWTH && !this.regrowth.has(index) && !this.heartCells.has(index)) {
       if (previous === Material.Adhesive && material === Material.Air && this.temperature[index]! > FROZEN_ADHESIVE_HEAT) {
@@ -1312,7 +1303,7 @@ export class Simulation {
   private hasRegrowthRoot(index: number, kind: Regrowth["kind"]) {
     let roots = 0;
     for (const neighbor of this.neighbors(index)) {
-      if (this.material[neighbor] !== kind || this.corrosion.has(neighbor)) continue;
+      if (this.material[neighbor] !== kind) continue;
       const heat = this.temperature[neighbor]!;
       if (kind === Material.Adhesive && heat > FROZEN_ADHESIVE_HEAT ||
           kind === Material.Ice && heat <= 24) return true;
@@ -1322,7 +1313,7 @@ export class Simulation {
   }
 
   private scheduleRegrowth(index: number, kind: Regrowth["kind"], delay: number) {
-    if (this.corrosion.has(index) || !this.hasRegrowthRoot(index, kind)) return;
+    if (!this.hasRegrowthRoot(index, kind)) return;
     this.regrowth.set(index, { kind, at: this.tickCount + delay });
     const x = index % this.width;
     const y = Math.floor(index / this.width);
@@ -1347,7 +1338,60 @@ export class Simulation {
     return Math.sqrt(distanceSquared) / heartRebuildRadius(Math.atan2(dy, dx), this.seed);
   }
 
+  private queueHeartRegrowth(index: number, x: number, y: number) {
+    const heart = this.heart;
+    if (!heart || heart.extracted || this.regrowth.size >= MAX_HEART_REGROWTH ||
+        (this.surface && y <= this.ground[x]!) ||
+        (x - this.width / 2) ** 2 + (y - this.height / 2) ** 2 <= (START_CAVITY_RADIUS + 1) ** 2) return false;
+    const dx = x - heart.index % this.width;
+    const dy = y - Math.floor(heart.index / this.width);
+    if (dx * dx + dy * dy <= HEART_CAVITY_RADIUS ** 2) return false;
+    const reach = this.heartInfluence(x, y);
+    if (reach > 1) return false;
+    if (this.regrowth.get(index)?.heart) return true;
+    const tide = Math.sin(x * .18 + this.seed % 31) * Math.cos(y * .14);
+    this.regrowth.set(index, { kind: Material.Rock, heart: true, at: this.tickCount + HEART_REBUILD_MIN_TICKS + Math.floor(reach * 16 + (tide + 1) * 2) });
+    return true;
+  }
+
+  private surveyHeartGround() {
+    const heart = this.heart;
+    const limit = MAX_HEART_REGROWTH / 2;
+    if (!heart || heart.extracted || this.regrowth.size >= limit) return;
+    const cx = heart.index % this.width;
+    const cy = Math.floor(heart.index / this.width);
+    const left = Math.max(0, cx - HEART_REBUILD_MAX_RADIUS);
+    const top = Math.max(0, cy - HEART_REBUILD_MAX_RADIUS);
+    const span = Math.min(this.width - 1, cx + HEART_REBUILD_MAX_RADIUS) - left + 1;
+    const area = span * (Math.min(this.height - 1, cy + HEART_REBUILD_MAX_RADIUS) - top + 1);
+    // An odd stride visits every slot once in a power-of-two domain.
+    // Spread growth across the zone instead of revealing a moving scan line.
+    const mask = 2 ** Math.ceil(Math.log2(area)) - 1;
+    let cursor = (heart.sweep ?? 0) & mask;
+    for (let n = 0; n < HEART_SWEEP_PER_STEP && this.regrowth.size < limit; n++) {
+      cursor = (cursor + 0x9e3779b1) & mask;
+      if (cursor >= area) continue;
+      const x = left + cursor % span;
+      const y = top + Math.floor(cursor / span);
+      const index = y * this.width + x;
+      if (!isSolid(this.material[index]!) && !this.regrowth.get(index)?.heart) this.queueHeartRegrowth(index, x, y);
+    }
+    heart.sweep = cursor;
+  }
+
+  private heartRegrowthMaterial(x: number, y: number, was: Material, reach: number) {
+    if (was === Material.Water) return Material.Ice;
+    if (was === Material.Lava || reach <= .34) return Material.Rock;
+    const phase = this.seed % 61;
+    const bands = Math.sin(x * .11 + Math.sin(y * .07) + phase) * Math.cos(y * .14 + Math.cos(x * .09) - phase);
+    if (bands > .62) return Material.Ice;
+    if (bands < -.68) return Material.Adhesive;
+    if (Math.abs(bands) < .24 && Math.sin(x * .19 + y * .21 + phase) > .78) return Material.Elastic;
+    return Material.Rock;
+  }
+
   private advanceRegrowth() {
+    this.surveyHeartGround();
     let attempts = 16;
     let heartAttempts = HEART_REBUILD_PER_STEP;
     let nearbyBalls: Ball[] | undefined;
@@ -1364,28 +1408,29 @@ export class Simulation {
       const x = index % this.width;
       const y = Math.floor(index / this.width);
       const was = this.material[index]!;
-      const suitable = work.kind === Material.Ice ? was === Material.Water && this.temperature[index]! <= 35 : was === Material.Air;
-      if (!this.corrosion.has(index)) {
-        const rooted = suitable && (work.heart
-          ? this.neighbors(index).some(neighbor => isSolid(this.material[neighbor]!) && !this.corrosion.has(neighbor))
-          : this.hasRegrowthRoot(index, work.kind));
-        if (!rooted && work.heart && !isSolid(was) && (work.retries ?? 0) < 40) {
-          work.retries = (work.retries ?? 0) + 1;
-          work.at = this.tickCount + 7;
-          continue;
-        }
+      const suitable = work.heart ? !isSolid(was) :
+        work.kind === Material.Ice ? was === Material.Water && this.temperature[index]! <= 35 : was === Material.Air;
+      if (suitable) {
+        const rooted = work.heart ? this.neighbors(index).some(neighbor => isSolid(this.material[neighbor]!))
+          : this.hasRegrowthRoot(index, work.kind);
         if (!rooted) {
-          this.regrowth.delete(index);
-          continue;
+          if (!work.heart) { this.regrowth.delete(index); continue; }
+          if ((work.retries ?? 0) < 3) {
+            work.retries = (work.retries ?? 0) + 1;
+            work.at = this.tickCount + 7;
+            continue;
+          }
         }
         const balls = work.heart ? nearbyBalls ??= this.balls.filter(ball => this.heartDistance(ball.x, ball.y) <= HEART_REBUILD_MAX_RADIUS + ball.r + 2) : this.balls;
         if (balls.some(ball => Math.abs(ball.x - x - .5) < ball.r + .5 && Math.abs(ball.y - y - .5) < ball.r + .5)) {
           work.at = this.tickCount + (work.heart ? 4 : 12);
           continue;
         }
-        this.write(x, y, work.kind, materials[work.kind].heat, false);
-        if (work.heart) {
-          const grade = this.heartInfluence(x, y) <= .74 ? 2 : 1;
+        const reach = work.heart ? this.heartInfluence(x, y) : Infinity;
+        const kind = work.heart ? this.heartRegrowthMaterial(x, y, was, reach) : work.kind;
+        this.write(x, y, kind, materials[kind].heat, false);
+        if (work.heart && kind === Material.Rock) {
+          const grade = reach <= .74 ? 2 : 1;
           this.setRockGrade(index, grade);
           this.integrity[index] = rockGrades[grade]!.hits;
         }
@@ -1420,7 +1465,6 @@ export class Simulation {
       const x = index % this.width;
       const y = Math.floor(index / this.width);
       this.chip(x, y, 0, work.damage ?? 1, false);
-      this.regrowth.delete(index);
       const source = work.from ?? index;
       this.flash(ReactionFlash.Poison, source % this.width + .5, Math.floor(source / this.width) + .5, x + .5, y + .5);
       if (work.hops) for (const neighbor of this.neighbors(index)) {
@@ -2441,7 +2485,6 @@ export class Simulation {
     const direct = 1 + tear + Math.floor(this.lineage.power / 4) + (ball.shock ? (absorbed ? 3 : 1) + Number(frozen) + (breaker ? 2 : 0) : 0);
     this.chip(x, y, absorbed ? 0 : radius, 1, pierce, direct);
     if ((ball.poisonUntil ?? 0) > this.tickCount) {
-      this.regrowth.delete(y * this.width + x);
       this.infect(x, y, ball.poisonRank ?? 2, ball.poisonUpgrades);
     }
     if (ball.shock) {

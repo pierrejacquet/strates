@@ -54,7 +54,7 @@ function balancePage(page: number) {
     <li><strong>Orage et Givre.</strong> Dans une poche conductrice, la décharge peut geler un pixel d’eau à proximité de la bille.</li>
     <li><strong>Venin et Laser.</strong> Le collant sain absorbe le laser. Un rail ou une décharge qui a transmis du venin y ouvre une percée.</li>
     <li><strong>Trou noir et fluides.</strong> L’eau attirée peut rapprocher une poche conductrice de la bille. Un laser peut vaporiser cette eau, et le Trou noir peut ensuite attirer cette vapeur.</li>
-    <li><strong>Reconstruction.</strong> Le cœur fortifie et rebâtit rapidement les parois d’une vaste zone irrégulière. Mis à nu, il cède après ${HEART_HITS} points de dégâts et sa repousse cesse. Le venin interrompt la réparation sur les cellules touchées.</li>
+    <li><strong>Reconstruction.</strong> Le cœur remplit en continu les cavités de sa zone avec de la roche, de la glace, du collant ou de l’élastique. Chaque matière reconstruite réagit selon ses règles habituelles. Mis à nu, le cœur cède après ${HEART_HITS} points de dégâts et sa repousse cesse.</li>
     </ul>`;
   return `<h3>Seuils thermiques</h3><dl class="codex-thresholds">
     <dt>Glace → eau</dt><dd>≥ ${heat.meltIce}</dd>

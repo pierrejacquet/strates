@@ -134,7 +134,7 @@ describe("progression libre", () => {
     resumed.setFogDisabled(true);
     expect(resumed.inspect(x - wall, y)).toMatchObject({ material: Material.Rock, hits: 6 });
     expect(resumed.inspect(innerX, y)).toMatchObject({ material: Material.Rock, hits: 6 });
-    expect(resumed.inspect(fringeX, y)).toMatchObject({ material: Material.Rock, hits: 3 });
+    expect(resumed.inspect(fringeX, y)).toMatchObject({ material: Material.Elastic, hits: 4 });
     expect(resumed.total).toBe(saved.total);
     resumed["chip"](x - wall, y, 0, 6, false);
     expect(resumed.total).toBe(saved.total);
@@ -144,6 +144,27 @@ describe("progression libre", () => {
     expect(resumed.material[left]).toBe(Material.Air);
     expect(resumed.material[right]).toBe(Material.Air);
     expect(resumed.material[y * resumed.width + distantX]).toBe(Material.Air);
+  });
+
+  it("reconstruit une ancienne poche sans impact et reprend après une destruction par le venin", () => {
+    const world = new Simulation(512, 512);
+    world.load(42);
+    const { index } = world.snapshot().heart!;
+    const x = index % world.width - 19;
+    const y = Math.floor(index / world.width);
+    const cell = y * world.width + x;
+    world.paintSample(x - 1, y - 1, 3, 3, Material.Air);
+    const before = world.total;
+    expect(world.material[cell]).toBe(Material.Air);
+    for (let tick = 0; tick < 650 && world.material[cell] === Material.Air; tick++) world.step();
+    expect(world.material[cell]).toBe(Material.Rock);
+    expect(world.total).toBe(before);
+    world["scheduleCorrosion"](cell, 0, 6, 1);
+    world.step();
+    expect(world.material[cell]).toBe(Material.Air);
+    for (let tick = 0; tick < 50; tick++) world.step();
+    expect(world.material[cell]).toBe(Material.Rock);
+    expect(world.total).toBe(before);
   });
 
   it("agrandit un cœur d’une ancienne sauvegarde tout en conservant ses dégâts", () => {

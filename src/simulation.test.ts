@@ -270,12 +270,12 @@ describe("plateau élémentaire", () => {
     expect(game.frame().impacts[1]).toBeCloseTo(81, 2);
   });
 
-  it("n’active aucun effet ni crédit pendant la découverte initiale", () => {
+  it("ne crédite aucune démolition et ne lance aucune bille quand le cœur repousse seul", () => {
     const game = new Simulation(TILE * 12, TILE * 12);
     game.load(593417);
     for (let tick = 0; tick < 30; tick++) game.step();
     expect(game.total).toBe(0);
-    expect(game.stats().active).toBe(0);
+    expect(game.stats().active).toBeGreaterThan(0);
     expect(game.balls).toHaveLength(0);
   });
 
