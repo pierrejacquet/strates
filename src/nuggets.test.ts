@@ -244,6 +244,31 @@ describe("pépites et réactions", () => {
     expect(world.frame().balls[3]! & BallEffect.Vortex).toBeTruthy();
   });
 
+  it("garde le Trou noir actif après plusieurs secondes et au chargement d’une ancienne bille", () => {
+    const world = new Simulation(TILE, TILE);
+    world.addSampleBall(20.5, 20.5, .15, 0, ["vortex"]);
+    for (let i = 0; i < 360; i++) world.step();
+    expect(world.frame().balls[3]! & BallEffect.Vortex).toBeTruthy();
+    const saved = world.snapshot();
+    delete saved.balls[0]!.vortexActive;
+    saved.balls[0]!.vortexUntil = 65;
+    world.restore(saved);
+    expect(world.frame().balls[3]! & BallEffect.Vortex).toBeTruthy();
+  });
+
+  it("attire jusqu’à huit cellules de base et douze avec Horizon élargi", () => {
+    const run = (range: boolean) => {
+      const world = new Simulation(TILE, TILE);
+      world.paintSample(28, 20, 1, 1, Material.Water);
+      world.paintSample(20, 32, 1, 1, Material.Steam);
+      world.addSampleBall(20.5, 20.5, .15, 0, ["vortex"], undefined, range ? "range" : undefined);
+      world["pullFluids"](world.balls[0]!, 20, 20);
+      return [world.material[20 * TILE + 27], world.material[31 * TILE + 20]];
+    };
+    expect(run(false)).toEqual([Material.Water, Material.Air]);
+    expect(run(true)).toEqual([Material.Water, Material.Steam]);
+  });
+
   it("la corrosion vive de Morsure acide applique deux dégâts en six pas", () => {
     const world = new Simulation(TILE, TILE);
     world.paintSample(22, 20, 1, 1, Material.Rock, { grade: 2, heat: 30 });

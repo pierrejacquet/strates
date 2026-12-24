@@ -1,7 +1,7 @@
 import {
   ACCELERATION_LIMIT, ADHESIVE_MOBILITY, BALL_FRAME_STRIDE, BallEffect, HEIGHT, ICE_RESTITUTION, INITIAL_RADIUS, MAX_BALLS, MAX_SPEED, MIN_DRAG, MIN_LAVA_SPEED, MIN_RADIUS, MIN_WATER_SPEED, Material,
   ADHESIVE_PIERCE_BASE, ELASTIC_RESTITUTION, FROZEN_ADHESIVE_HEAT, FULL_BOUNCES, GRAVITY_ACCELERATION, MAGNET_RANGE, MAGNET_TICKS, STEAM_HEAT_CAP, STEAM_HEAT_GAIN,
-  ROCK_RESTITUTION, ROCK_STRESS_COLD, ROCK_STRESS_HOT, WATER_SHOCK_CELLS, WATER_SHOCK_RANGE, WET_ADHESIVE_MOBILITY,
+  ROCK_RESTITUTION, ROCK_STRESS_COLD, ROCK_STRESS_HOT, VORTEX_RANGE, VORTEX_RANGE_BONUS, WATER_SHOCK_CELLS, WATER_SHOCK_RANGE, WET_ADHESIVE_MOBILITY,
   NUGGET_IMPACT, ReactionFlash, SHOCK_IMPACT, STANDARD_ROCK, START_CAVITY_RADIUS, START_ROCK_RADIUS, STARTING_CURRENCY, heatThresholds, rockGrades,
   TILE, WIDTH, actionMaterial, actionUnlocked, actions, budget, costOf, descentThreshold, initialLineage, isSolid, layerProfile, launchRadius, launchSpeed, lineageCost, liveBoostPrice, materials, passiveMaxRank, passivePrerequisites, passiveThresholds, shotRecoveryTicks,
   DEFAULT_MATTER_BUDGET, MAX_ARC_RANGE, arcProfile, impactRadius, isPower, MAX_POWER_RANK, nuggetPool, pointsFor, powerVariants, powers, shotCost, startingBuild,
@@ -23,7 +23,7 @@ type Ball = {
   transmittedX?: number; transmittedY?: number; reflectedX?: number; reflectedY?: number;
   laserUpgrades?: PowerUpgrade[]; arcUpgrades?: PowerUpgrade[]; sideBeams?: number[];
   poisonUpgrades?: PowerUpgrade[]; vortexUpgrades?: PowerUpgrade[];
-  vortexUntil?: number; vortexNext?: number; laserPhaseStart?: number;
+  vortexActive?: boolean; vortexUntil?: number; vortexNext?: number; laserPhaseStart?: number;
   liftLockedUntil?: number; gasEscape?: number;
   poisonRank?: number; arcRank?: number; laserRank?: number; shockRank?: number;
   shockUpgrades?: PowerUpgrade[]; ricochetUpgrades?: PowerUpgrade[]; glanceReadyAt?: number;
@@ -141,7 +141,7 @@ export class Simulation {
   private readonly impacts = new Float32Array(MAX_IMPACTS * 3);
   private impactCount = 0;
   private pulseSlots = 120;
-  private vortexSlots = 18;
+  private vortexCursor = -1;
   private readonly reactionFlashes: number[] = [];
   private deposits = new Set<number>();
   private readonly oreChunks: Uint8Array;
@@ -282,6 +282,7 @@ export class Simulation {
     this.destroyed = 0;
     this.target = 0;
     this.balls = [];
+    this.vortexCursor = -1;
     this.children = [];
     this.flow.length = 0;
     this.nextShot = 0;
@@ -1057,11 +1058,12 @@ export class Simulation {
     this.flow.length = 0;
     this.setLineage({ ...initialLineage, ...save.lineage }, true);
     const paidLiveBoost = liveBoostPrice(this.build, this.lineage, this.powers);
-    this.balls = structuredClone(save.balls).map(ball => {
+    this.balls = structuredClone(save.balls).map(({ vortexUntil, ...ball }) => {
       const length = Math.hypot(ball.vx, ball.vy) || 1;
       return {
         ...ball, launchX: ball.launchX ?? ball.vx / length, launchY: ball.launchY ?? ball.vy / length,
         ...(!ball.laserActive && (ball.laserUntil ?? 0) > save.ticks ? { laserActive: true } : {}),
+        ...((vortexUntil ?? 0) > 0 ? { vortexActive: true } : {}),
         elements: (ball.elements & (BallEffect.Fire | BallEffect.Frost)) === (BallEffect.Fire | BallEffect.Frost)
           ? ball.elements & ~(ball.heat > 80 ? BallEffect.Frost : BallEffect.Fire) : ball.elements,
         medium: migrateMaterial(ball.medium),
@@ -1069,6 +1071,7 @@ export class Simulation {
           : Math.max(ball.paidLiveBoost ?? 0, paidLiveBoost),
       };
     });
+    this.vortexCursor = this.balls.some(ball => ball.vortexActive) ? 0 : -1;
     if (this.surface) for (const ball of this.balls) {
       if (ball.y >= this.groundClearance(ball.x, ball.r)) continue;
       const x = Math.floor(ball.x);
@@ -1527,7 +1530,7 @@ export class Simulation {
 
   private pullFluids(ball: Ball, cx: number, cy: number) {
     const upgrades = ball.vortexUpgrades ?? [];
-    const radius = upgrades.includes("range") ? 6 : 4;
+    const radius = VORTEX_RANGE + (upgrades.includes("range") ? VORTEX_RANGE_BONUS : 0);
     let water = upgrades.includes("tide") ? 5 : 2;
     let steam = upgrades.includes("eddy") ? 6 : 3;
     const phase = this.phase % 65535 + 1;
@@ -1560,6 +1563,22 @@ export class Simulation {
         else steam--;
       }
     }
+  }
+
+  private advanceVortices() {
+    const count = this.balls.length;
+    if (this.vortexCursor < 0 || !count) return;
+    let cursor = this.vortexCursor % count;
+    let pulses = 18;
+    for (let scanned = 0; scanned < count && pulses > 0; scanned++) {
+      const ball = this.balls[cursor]!;
+      if (++cursor === count) cursor = 0;
+      if (!ball.vortexActive || (ball.vortexNext ?? 0) > this.tickCount) continue;
+      this.pullFluids(ball, Math.floor(ball.x), Math.floor(ball.y));
+      ball.vortexNext = this.tickCount + 10;
+      pulses--;
+    }
+    this.vortexCursor = cursor;
   }
 
   private traceLaser(ball: Ball, rank: number, damage: boolean) {
@@ -2126,7 +2145,8 @@ export class Simulation {
         }
         break;
       case "vortex":
-        ball.vortexUntil = this.tickCount + 65;
+        ball.vortexActive = true;
+        if (this.vortexCursor < 0) this.vortexCursor = 0;
         if (upgrades) ball.vortexUpgrades = upgrades;
         ball.vortexNext ??= this.tickCount;
         break;
@@ -2309,8 +2329,8 @@ export class Simulation {
     this.tickCount++;
     this.flow.length = 0;
     this.pulseSlots = 120;
-    this.vortexSlots = 18;
     this.magnetism();
+    this.advanceVortices();
     const w = this.width;
     const h = this.height;
     for (const ball of this.balls) {
@@ -2346,11 +2366,6 @@ export class Simulation {
       if (this.pulseSlots && arcRank && (ball.arcNext ?? 0) <= this.tickCount) {
         this.pulseSlots--;
         ball.arcNext = this.tickCount + this.zap(ball, bx, by, here, arcRank);
-      }
-      if (this.vortexSlots && (ball.vortexUntil ?? 0) > this.tickCount && (ball.vortexNext ?? 0) <= this.tickCount) {
-        this.vortexSlots--;
-        this.pullFluids(ball, bx, by);
-        ball.vortexNext = this.tickCount + 10;
       }
       if (airborne && by >= 4 && ball.gasEscape === undefined && (ball.liftLockedUntil ?? 0) <= this.tickCount &&
           !isSolid(this.material[(by - 2) * w + bx]!)) {
@@ -2567,7 +2582,7 @@ export class Simulation {
       const ball = this.balls[i]!;
       const inWater = this.material[Math.floor(ball.y) * this.width + Math.floor(ball.x)] === Material.Water;
       const offset = i * BALL_FRAME_STRIDE;
-      const vortex = (ball.vortexUntil ?? 0) > this.tickCount;
+      const vortex = ball.vortexActive;
       balls[offset] = ball.x;
       balls[offset + 1] = ball.y;
       balls[offset + 2] = ball.r;

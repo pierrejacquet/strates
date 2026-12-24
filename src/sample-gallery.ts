@@ -13,6 +13,7 @@ type Recipe =
 
 const matterCycle = 56;
 const ballCycle = 41;
+const vortexCycle = 61;
 const vortexStepMs = 50;
 const formats = {
   matrix: { columns: 10, rows: 12, scale: 3 },
@@ -141,18 +142,19 @@ function createScene(recipe: Recipe) {
   };
   const target = recipe.kind === "ball" ? recipe.material : previewMaterial[recipe.action] ?? M.Rock;
   if (state === "vortex" && (recipe.kind === "action" || target === M.Water || target === M.Steam)) {
-    scene.paintSample(23, 29, 18, 1, M.Rock, { grade: 1, heat: 105 });
+    scene.paintSample(23, 29, 21, 1, M.Rock, { grade: 1, heat: 105 });
     scene.paintSample(27, 29, 3, 1, M.Adhesive, { grade: 0, heat: 105 });
     scene.paintSample(34, 29, 4, 1, M.Rock, { grade: 2, heat: 105 });
-    scene.paintSample(23, 36, 18, 1, M.Rock, { grade: 2, heat: 30 });
+    scene.paintSample(23, 36, 21, 1, M.Rock, { grade: 2, heat: 30 });
     paint(27, 36, 4, 1, M.Elastic);
     paint(34, 36, 3, 1, M.Adhesive);
     paint(23, 30, 1, 6, M.Rock);
-    paint(40, 30, 1, 6, M.Rock);
+    paint(43, 30, 1, 6, M.Rock);
     paint(25, 28, 4, 1, M.Rock);
     paint(35, 37, 4, 1, M.Rock);
     if (recipe.kind === "action" || target === M.Water) {
-      paint(upgrade === "range" ? 33 : 31, 35, 6, 1, M.Water);
+      if (upgrade === "range") paint(38, 35, 5, 1, M.Water);
+      else paint(31, 35, 6, 1, M.Water);
       if (upgrade === "tide") paint(32, 34, 6, 1, M.Water);
     }
     if (recipe.kind === "action" || target === M.Steam) {
@@ -292,7 +294,7 @@ export class SamplePreview {
     if (this.recipe.kind === "action") {
       const y = this.recipe.action === "ignite" || this.recipe.action === "freeze" || this.recipe.upgrade === "relay" ? 39 : 32;
       if (this.recipe.action === "arc" && this.recipe.upgrade === "range") return { width: 36, height: 34, y };
-      if (this.recipe.action === "vortex") return { width: 22, height: 13, y: 33 };
+      if (this.recipe.action === "vortex") return { width: 26, height: 15, y: 33 };
       return { width: 26, height: 24, y };
     }
     return { width: 30, height: 24, y: isLiquid(this.recipe.material) && this.recipe.state !== "vortex" ? 39 : 32 };
@@ -326,12 +328,12 @@ export class SamplePreview {
       balls[i + 1] = motion.before[i + 1]! + (balls[i + 1]! - motion.before[i + 1]!) * progress;
     }
     const loop = Math.max(0, this.tick - 1 + progress);
-    const opacity = Math.max(0, Math.min(1, loop / 3, (ballCycle - loop) / 3));
+    const opacity = Math.max(0, Math.min(1, loop / 3, (vortexCycle - loop) / 3));
     return { ...motion.current, balls, opacity, startedAt: motion.at };
   }
 
   frame(steps: number) {
-    const cycle = this.recipe.kind === "matter" ? matterCycle : ballCycle;
+    const cycle = this.recipe.kind === "matter" ? matterCycle : this.smoothMotion ? vortexCycle : ballCycle;
     if (!this.running || this.tick >= cycle) {
       this.running = createScene(this.recipe);
       this.tick = 0;

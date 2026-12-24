@@ -29,6 +29,8 @@ export const ROCK_RESTITUTION = 0.91;
 export const FULL_BOUNCES = 3;
 export const ADHESIVE_PIERCE_BASE = 1;
 export const MAGNET_RANGE = 64;
+export const VORTEX_RANGE = 8;
+export const VORTEX_RANGE_BONUS = 4;
 export const MAGNET_TICKS = 155;
 export const GRAVITY_ACCELERATION = 0.020;
 export const heatThresholds = { meltIce: 49, boilWater: 108, freezeWater: 11, hardenLava: 153, condenseSteam: 85, quenchLava: 42, coolBall: 28 } as const;
@@ -105,7 +107,7 @@ export const actions = {
   poison: { name: "Venin corrosif", glyph: "✣", color: "#a9f465", cost: 2, unlock: Infinity, detail: "Contamine le point d’impact. Le venin ronge le solide puis se transmet à ses voisins." },
   arc: { name: "Orage", glyph: "ϟ", color: "#8df1ff", cost: 2, unlock: Infinity, detail: "Foudroie régulièrement les parois proches. L’eau transmet la décharge à ses berges." },
   laser: { name: "Laser", glyph: "⇢", color: "#ff81bc", cost: 2, unlock: Infinity, detail: "Une fois activé, le rayon continu perce, vaporise l’eau et se réfléchit en partie sur la glace. Orage augmente sa portée et sa pénétration." },
-  vortex: { name: "Trou noir", glyph: "◉", color: "#bd9cff", cost: 4, unlock: Infinity, detail: "Attire par pulsations l’eau et la vapeur proches. Les fluides restent dans le plateau et peuvent être combinés avec d’autres effets." },
+  vortex: { name: "Trou noir", glyph: "◉", color: "#bd9cff", cost: 4, unlock: Infinity, detail: `Une fois activé, attire l’eau et la vapeur dans un rayon de ${VORTEX_RANGE} cellules tant que la bille est en jeu.` },
 } as const;
 
 export type Action = keyof typeof actions;
@@ -142,7 +144,7 @@ export const powerVariants: Partial<Record<Power, PowerVariants>> = {
     tempo: { name: "Corrosion vive", detail: "Le venin agit deux fois plus vite" },
   },
   vortex: {
-    range: { name: "Horizon élargi", detail: "+2 cellules au rayon d’attraction" },
+    range: { name: "Horizon élargi", detail: `+${VORTEX_RANGE_BONUS} cellules au rayon d’attraction` },
     tide: { name: "Marée noire", detail: "Attire davantage d’eau à chaque pulsation" },
     eddy: { name: "Aspiration de vapeur", detail: "Attire davantage de vapeur à chaque pulsation" },
   },
@@ -175,7 +177,7 @@ export const powerEffects: Record<Power, readonly string[]> = {
   laser: ["Portée 13 · 3 blocs", "Portée 17 · 4 blocs", "Portée 21 · 5 blocs"],
   shock: ["Charge le choc suivant", "Rayon du choc +1", "Rayon du choc +2"],
   ricochet: [`${FULL_BOUNCES} rebonds protégés`, `${FULL_BOUNCES + 2} rebonds protégés`, `${FULL_BOUNCES + 4} rebonds protégés`],
-  vortex: ["Attraction des fluides · rayon 4", "Attraction des fluides · rayon 4", "Attraction des fluides · rayon 4"],
+  vortex: Array<string>(3).fill(`Attraction permanente · rayon ${VORTEX_RANGE}`),
 };
 export const nuggetPool = [...powers, "split", "pierce", "magnet", "ignite", "freeze", "gravity", "accelerate"] as const satisfies readonly Action[];
 export const isRareDiscovery = (id: Action | keyof Lineage) =>

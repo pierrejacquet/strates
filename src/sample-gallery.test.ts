@@ -25,13 +25,13 @@ describe("aperçus de Strates", () => {
     const initial = sample.frame(0);
     const ballX = initial.balls[0]!;
     const cell = (tiles: Uint8Array, x: number, y: number) => (tiles[(y * TILE + x) * 2]! & 15) - 1;
-    expect(cell(initial.tiles, 33, 35)).toBe(Material.Water);
+    expect(cell(initial.tiles, 38, 35)).toBe(Material.Water);
     expect(cell(initial.tiles, 27, 30)).toBe(Material.Steam);
     const first = sample.frame(1);
-    expect(cell(first.tiles, 32, 35)).toBe(Material.Water);
+    expect(cell(first.tiles, 37, 35)).toBe(Material.Water);
     expect(cell(first.tiles, 28, 30)).toBe(Material.Steam);
     const routes = Array.from({ length: first.flow.length / 5 }, (_, i) => Array.from(first.flow.slice(i * 5, i * 5 + 5)));
-    expect(routes).toEqual(expect.arrayContaining([[33, 35, 32, 35, Material.Water], [27, 30, 28, 30, Material.Steam]]));
+    expect(routes).toEqual(expect.arrayContaining([[38, 35, 37, 35, Material.Water], [27, 30, 28, 30, Material.Steam]]));
     const moving = sample.frame(10);
     expect(moving.balls[0]).toBeGreaterThan(ballX + 1);
     expect(moving.balls[3]! & BallEffect.VortexWide).toBeTruthy();
@@ -46,9 +46,9 @@ describe("aperçus de Strates", () => {
     expect(second.balls[0]).toBe(first.balls[0]);
     expect(middle.balls[0]).toBeGreaterThan(second.balls[0]!);
     expect(end.balls[0]).toBeGreaterThan(middle.balls[0]!);
-    for (let time = 100; time <= 2050; time += 50) sample.interpolatedFrame(time);
-    expect(sample.interpolatedFrame(2099).opacity).toBeLessThan(.02);
-    expect(sample.interpolatedFrame(2100).opacity).toBe(0);
+    for (let time = 100; time <= 3050; time += 50) sample.interpolatedFrame(time);
+    expect(sample.interpolatedFrame(3099).opacity).toBeLessThan(.02);
+    expect(sample.interpolatedFrame(3100).opacity).toBe(0);
   });
 
   it("montre le gain de portée et la décharge de Surtension", () => {

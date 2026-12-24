@@ -594,7 +594,7 @@ export class Renderer {
     for (let i = 0; i < balls.length; i += BALL_FRAME_STRIDE) {
       const effect = balls[i + 3]!;
       if (effect & BallEffect.Vortex) {
-        this.vortexCandidates.push(balls[i]!, balls[i + 1]!, effect & BallEffect.VortexWide ? 5.35 : 4.45);
+        this.vortexCandidates.push(balls[i]!, balls[i + 1]!, effect & BallEffect.VortexWide ? 6.7 : 5.35);
       }
     }
     if (flow && tick !== this.flowTick) {
