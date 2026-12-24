@@ -2,6 +2,8 @@
 
 Jeu de démolition élémentaire dans le navigateur. Explorez les couches, combinez les effets et trouvez le cœur enfoui.
 
+Les sources sont maintenues dans `apps/elemental` du workspace Games. Depuis sa racine, `pnpm publish:strates` synchronise ce dépôt. Les modifications directes des fichiers générés peuvent bloquer la synchronisation.
+
 ## Lancer le jeu
 
 Avec Node.js 24 et pnpm 11.25.0
