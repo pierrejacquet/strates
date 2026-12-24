@@ -47,19 +47,20 @@ export const SHOT_COST_GROWTH = .017;
 export const MAX_BALLS = 10_000;
 export const DEFAULT_MATTER_BUDGET = 112;
 export const SURFACE_HEIGHT = 18;
-export const HEART_HITS = 180;
+export const HEART_HITS = 10;
 export const HEART_DIAMETER = 13;
 export const HEART_CAVITY_RADIUS = 9;
 export const minimumHeartDistance = (width: number, height: number) => Math.max(148, Math.floor(Math.min(width, height) * .34));
 export const HEART_REWARD = 6;
-export const HEART_REBUILD_RADIUS = 185;
-export const HEART_REBUILD_MAX_RADIUS = 250;
+export const HEART_REBUILD_RADIUS = 280;
+export const HEART_REBUILD_MAX_RADIUS = Math.ceil(HEART_REBUILD_RADIUS * 1.34);
 export function heartRebuildRadius(angle: number, seed: number) {
   const phase = (seed % 761) * Math.PI * 2 / 761;
   return HEART_REBUILD_RADIUS * (1 + .21 * Math.sin(angle * 3 + phase) + .09 * Math.cos(angle * 5 - phase) + .04 * Math.sin(angle * 9 + phase));
 }
-export const HEART_REBUILD_MIN_TICKS = 10;
-export const HEART_REBUILD_PER_STEP = 48;
+export const HEART_REBUILD_MIN_TICKS = 6;
+export const HEART_REBUILD_PER_STEP = 80;
+export const SURFACE_VENT_INTERVAL = 54;
 export const HEART_TILE = 10;
 export const BALL_FRAME_STRIDE = 7;
 export const BEAM_FRAME_STRIDE = 5;
@@ -69,7 +70,7 @@ export const SHOCK_IMPACT = 10;
 export const NUGGET_IMPACT = SHOCK_IMPACT + 1;
 export const HEART_IMPACT = NUGGET_IMPACT + 1;
 export enum BallEffect { Fire = 1, Magnet = 2, Pierce = 4, Boost = 8, Split = 16, Water = 32, Frost = 64, Shock = 128, Ricochet = 256, Gravity = 512, Poison = 1024, Arc = 2048, Laser = 4096, Spin = 8192 }
-export enum ReactionFlash { Poison, Arc, Laser, Regrowth, Freeze, Melt, WaterShock, ArcSurge }
+export enum ReactionFlash { Poison, Arc, Laser, Regrowth, Freeze, Melt, WaterShock, ArcSurge, Vortex, Blast }
 
 export const materials = {
   [Material.Rock]: { name: "Roche", color: "#68647e", solid: true, heat: 30, hits: rockGrades[STANDARD_ROCK].hits },
@@ -104,14 +105,17 @@ export const actions = {
   poison: { name: "Venin corrosif", glyph: "✣", color: "#a9f465", cost: 2, unlock: Infinity, detail: "Contamine le point d’impact. Le venin ronge le solide puis se transmet à ses voisins." },
   arc: { name: "Orage", glyph: "ϟ", color: "#8df1ff", cost: 2, unlock: Infinity, detail: "Foudroie régulièrement les parois proches. L’eau transmet la décharge à ses berges." },
   laser: { name: "Laser", glyph: "⇢", color: "#ff81bc", cost: 2, unlock: Infinity, detail: "Une fois activé, le rayon continu perce, vaporise l’eau et se réfléchit en partie sur la glace. Orage augmente sa portée et sa pénétration." },
+  vortex: { name: "Trou noir", glyph: "◉", color: "#bd9cff", cost: 4, unlock: Infinity, detail: "Attire par pulsations l’eau et la vapeur proches. Les fluides restent dans le plateau et peuvent être combinés avec d’autres effets." },
 } as const;
 
 export type Action = keyof typeof actions;
 export const nuggetPowers = ["poison", "arc", "laser"] as const satisfies readonly Action[];
-export const powers = [...nuggetPowers, "shock", "ricochet"] as const;
+export const powers = [...nuggetPowers, "shock", "ricochet", "vortex"] as const;
 export type Power = typeof powers[number];
-export type PowerUpgrade = "fan" | "range" | "force" | "branches" | "tempo";
+export type PowerUpgrade = "fan" | "range" | "force" | "branches" | "tempo" | "orbit" | "focus" | "reservoir" | "scour" | "seep" | "duration" | "relay" | "tide" | "eddy" | "ring" | "breaker" | "ripple" | "reserve" | "glance" | "spring";
 export type NuggetOffer = { id: Action; upgrade?: PowerUpgrade };
+export type Rarity = "common" | "rare" | "legendary";
+export type DraftCard = { id: Action | keyof Lineage; upgrade?: PowerUpgrade; rarity: Rarity };
 export type PowerLoadout = Partial<Record<Power, { rank: number; equipped: boolean; baseRank?: number; upgrades?: PowerUpgrade[] }>>;
 export type PowerVariants = Partial<Record<PowerUpgrade, { name: string; detail: string }>>;
 export const powerVariants: Partial<Record<Power, PowerVariants>> = {
@@ -119,21 +123,46 @@ export const powerVariants: Partial<Record<Power, PowerVariants>> = {
     fan: { name: "Multiplication", detail: "Trois rayons espacés de 120°" },
     range: { name: "Portée", detail: "+6 cellules de portée" },
     force: { name: "Puissance", detail: "+1 dégât et +2 blocs traversés" },
+    orbit: { name: "Danse des lames", detail: "Le faisceau pivote autour de la bille. Portée réduite." },
+    focus: { name: "Focalisation", detail: "Un rayon plus long qui s’arrête au premier solide" },
   },
   arc: {
-    range: { name: "Portée", detail: "+5 cellules de portée" },
+    range: { name: "Portée", detail: "+6 cellules de portée" },
     branches: { name: "Arcs multiples", detail: "+2 cibles par décharge" },
     tempo: { name: "Cadence", detail: "Éclairs 7 pas plus rapprochés" },
-    force: { name: "Surtension", detail: "3 dégâts sur la première cible" },
+    force: { name: "Surtension", detail: "4 dégâts sur la cible la plus proche" },
+    duration: { name: "Nuage d’orage", detail: "L’orage persiste deux fois plus longtemps après l’impact" },
+    relay: { name: "Relais aquatique", detail: "La décharge atteint deux berges supplémentaires dans l’eau" },
+  },
+  poison: {
+    scour: { name: "Morsure acide", detail: "2 dégâts par cellule contaminée, avec une propagation raccourcie" },
+    seep: { name: "Veines toxiques", detail: "La corrosion progresse deux cellules plus loin" },
+    reservoir: { name: "Réservoir de venin", detail: "La bille reste toxique deux fois plus longtemps" },
+    tempo: { name: "Corrosion vive", detail: "Le venin agit deux fois plus vite" },
+  },
+  vortex: {
+    range: { name: "Horizon élargi", detail: "+2 cellules au rayon d’attraction" },
+    tide: { name: "Marée noire", detail: "Attire davantage d’eau à chaque pulsation" },
+    eddy: { name: "Aspiration de vapeur", detail: "Attire davantage de vapeur à chaque pulsation" },
+  },
+  shock: {
+    ring: { name: "Anneau de fracture", detail: "+1 cellule de rayon sur le choc chargé" },
+    breaker: { name: "Coin de rupture", detail: "+2 dégâts directs au prix d’une onde plus étroite" },
+    ripple: { name: "Marée de choc", detail: "+2 cellules et jusqu’à 4 parois de plus dans l’eau" },
+  },
+  ricochet: {
+    reserve: { name: "Réserve de rebonds", detail: "+3 rebonds protégés à l’activation" },
+    glance: { name: "Rebond rasant", detail: "Un rebond rasant préserve une charge, au plus une fois tous les 12 pas" },
+    spring: { name: "Ressort armé", detail: "L’élastique consomme une charge pour accélérer davantage la bille" },
   },
 };
 export const isPower = (action: Action): action is Power => (powers as readonly Action[]).includes(action);
 export const MAX_POWER_RANK = 3;
 export const arcProfile = (rank: number, upgrades: readonly PowerUpgrade[] = []) => ({
-  range: 6 + rank * 2 + (upgrades.includes("range") ? 5 : 0),
+  range: 9 + rank * 2 + (upgrades.includes("range") ? 6 : 0),
   targets: rank + 1 + (upgrades.includes("branches") ? 2 : 0),
   interval: 25 - rank * 3 - (upgrades.includes("tempo") ? 7 : 0),
-  primaryDamage: upgrades.includes("force") ? 3 : 1,
+  primaryDamage: upgrades.includes("force") ? 4 : 2,
 });
 export const MAX_ARC_RANGE = arcProfile(MAX_POWER_RANK, ["range"]).range;
 export const powerEffects: Record<Power, readonly string[]> = {
@@ -145,8 +174,11 @@ export const powerEffects: Record<Power, readonly string[]> = {
   laser: ["Portée 13 · 3 blocs", "Portée 17 · 4 blocs", "Portée 21 · 5 blocs"],
   shock: ["Charge le choc suivant", "Rayon du choc +1", "Rayon du choc +2"],
   ricochet: [`${FULL_BOUNCES} rebonds protégés`, `${FULL_BOUNCES + 2} rebonds protégés`, `${FULL_BOUNCES + 4} rebonds protégés`],
+  vortex: ["Attraction des fluides · rayon 4", "Attraction des fluides · rayon 4", "Attraction des fluides · rayon 4"],
 };
 export const nuggetPool = [...powers, "split", "pierce", "magnet", "ignite", "freeze", "gravity", "accelerate"] as const satisfies readonly Action[];
+export const isRareDiscovery = (id: Action | keyof Lineage) =>
+  id === "poison" || id === "arc" || id === "laser" || id === "magnet";
 export type Build = Partial<Record<Terrain, Action[]>>;
 export type Lineage = { diameter: number; power: number; cadence: number; speed: number; thermalMass: number; conduction: number };
 export const eventUnlockHints: Partial<Record<Action, string>> = {
@@ -166,7 +198,7 @@ export const passiveThresholds: Record<keyof Lineage, number> = {
 };
 export const upgrades = {
   diameter: { label: "Grossir", glyph: "◉", detail: "Agrandit les nouvelles billes et facilite leur division. Les dégâts d’impact restent identiques." },
-  power: { label: "Impact élargi", glyph: "✦", detail: "Les impacts fragmentent une zone plus large." },
+  power: { label: "Zone d’impact", glyph: "✦", detail: "Les premiers rangs ébrèchent les voisins directs. Le rayon augmente tous les trois rangs, jusqu’à quatre cellules." },
   cadence: { label: "Fronde vive", glyph: "↟", detail: "Réduit le délai entre deux tirs." },
   speed: { label: "Vitesse de base", glyph: "↠", detail: "Augmente la vitesse au lancement." },
   thermalMass: { label: "Inertie thermique", glyph: "◈", detail: "La bille conserve plus longtemps sa chaleur ou son froid." },
@@ -181,6 +213,7 @@ export const passivePrerequisites: Partial<Record<keyof Lineage, keyof Lineage>>
   cadence: "speed", thermalMass: "diameter", conduction: "thermalMass",
 };
 export const passiveMaxRank = (key: keyof Lineage) => key === "diameter" ? 1 : key === "thermalMass" || key === "conduction" ? 3 : 12;
+export const impactRadius = (rank: number) => rank > 0 ? Math.min(4, 1 + Math.floor((rank - 1) / 3)) : 0;
 export const budget = (total: number) => 15 + Math.min(20, Math.floor(Math.sqrt(total / 350)));
 export const pointsFor = (total: number) => Math.max(Number(total >= passiveThresholds.diameter), Math.floor(Math.sqrt(total / 160)));
 export const descentThreshold = (level: number, target: number) => Math.min(target, 240 + Math.min(level - 1, 8) * 100);
@@ -242,6 +275,7 @@ export type Stats = {
   nuggets: number;
   nuggetOffers: NuggetOffer[];
   passiveOffer?: keyof Lineage;
+  draftCards?: DraftCard[];
   powers: PowerLoadout;
   trialShot: boolean;
   draft: { price: number; opened: boolean; complete: boolean };
@@ -260,6 +294,6 @@ export type WorkerOutput =
 
 export type PixelInspection = {
   material: Terrain | null; hits: number; maxHits: number; rockGrade?: number; temperature?: number;
-  coating?: "wet" | "frozen"; nugget?: boolean; heart?: boolean; available: boolean;
+  coating?: "wet" | "frozen"; nugget?: boolean; heart?: boolean; sealed?: boolean; available: boolean;
 };
 export type FieldView = { left: number; top: number; right: number; bottom: number };

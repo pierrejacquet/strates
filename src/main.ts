@@ -5,7 +5,8 @@ import { drawAlchemyBench, drawCoreLens, drawCrystalBall, drawStrataArt } from "
 import type { CrystalFinish } from "./strata-art.js";
 import { controlGlyph, materialGlyph } from "./material-glyphs.js";
 import { createLensPainter } from "./lens-rim.js";
-import { paintArc, paintLaser } from "./power-effects.js";
+import { appendVortexLens, paintArc, paintLaser, paintPoison, paintShockWave, paintVortex } from "./power-effects.js";
+import { discoveryRarity } from "./nuggets.js";
 import { CardFoil } from "./card-foil.js";
 import { exportCampaignFile } from "./campaign-file.js";
 import { readCampaign } from "./campaign-store.js";
@@ -13,7 +14,7 @@ import { Renderer } from "./renderer.js";
 import type { Camera } from "./renderer.js";
 import {
   BEAM_FRAME_STRIDE, HEART_CAVITY_RADIUS, HEART_IMPACT, HEART_REBUILD_MAX_RADIUS, HEART_REWARD, HEIGHT, MAX_GUIDE_LENGTH, MAX_ZOOM, MIN_DRAG, NUGGET_IMPACT, PIXEL_ZOOM, ReactionFlash, SHOCK_IMPACT, SHOT_COST, STARTING_CURRENCY, SURFACE_HEIGHT, WIDTH, Material, actions, heartRebuildRadius, initialLineage,
-  actionMaterial, descentThreshold, isPower, layerProfile, launchRadius, launchSpeed, materialDensity, materials, powerEffects, powerVariants, rockGrades, shotBreakdown, shotRecoveryTicks, startingBuild, startingMaterials, upgrades,
+  actionMaterial, descentThreshold, impactRadius, isPower, layerProfile, launchRadius, launchSpeed, materialDensity, materials, powerEffects, powerVariants, rockGrades, shotBreakdown, shotRecoveryTicks, startingBuild, startingMaterials, upgrades,
 } from "./rules.js";
 import type { Action, Build, Lineage, PowerUpgrade, Stats, Terrain, WorkerInput, WorkerOutput } from "./rules.js";
 
@@ -40,7 +41,7 @@ app.innerHTML = `
       <button class="icon text-control" id="load-replay" hidden>${controlGlyph("save")} Ouvrir une sauvegarde</button>
       <input id="replay-file" type="file" accept=".strates" hidden>
       <button class="icon" id="dev-fog" aria-label="Dev · afficher le terrain caché" aria-pressed="false" title="Dev · basculer le brouillard">Dev</button>
-      <button class="icon round-control" id="locate-heart" aria-label="Dev · localiser le cœur" title="Localiser le cœur" hidden>${controlGlyph("heart")}</button>
+      <button class="icon round-control" id="locate-heart" aria-label="Dev · zone de repousse du cœur" title="Zone de repousse · recliquer pour zoomer sur le cœur" hidden>${controlGlyph("heart")}</button>
       <button class="icon round-control" id="pause" aria-label="Pause" aria-pressed="false" title="Pause">${controlGlyph("pause")}</button>
       <button class="icon round-control" id="fullscreen" aria-label="Plein écran" title="Plein écran [F]">${controlGlyph("fullscreen")}</button>
     </div>
@@ -390,7 +391,7 @@ function renderBallStats() {
     diameter: [number.format(diameter), "cellule"],
     speed: [number.format(launchSpeed(lineage.speed)), "cellule/pas"],
     cadence: [number.format(shotRecoveryTicks(lineage.cadence)), "pas entre tirs"],
-    power: [lineage.power ? "Zone" : "Ciblé"],
+    power: lineage.power ? [String(impactRadius(lineage.power)), "cell. de rayon"] : ["Ciblé"],
     thermalMass: [`×${number.format(1 + .5 * lineage.thermalMass)}`],
     conduction: [`+${number.format(lineage.conduction * 7.5)}`, "pts de transfert"],
   };
@@ -523,14 +524,16 @@ const draftEffects: Record<Action, string> = {
   magnet: "Attire et fait tourner les billes", pierce: "Traverse le collant", freeze: "Givre la bille",
   shock: "Charge le choc suivant", ricochet: "Conserve la vitesse au rebond", gravity: "Attire dans le sens du tir",
   poison: "Gagne les solides voisins", arc: "Frappe les parois proches", laser: "Perce, vaporise et se réfléchit",
+  vortex: "Attire l’eau et la vapeur",
 };
-const rareDiscoveries = new Set<Discovery>(["poison", "arc", "laser", "magnet", "thermalMass", "conduction"]);
+const rarityLabels = { common: "Commune", rare: "Rare", legendary: "Légendaire" };
 
 function renderNuggetChoices() {
   const offers: { id: Discovery; upgrade?: PowerUpgrade }[] = [...lastStats.nuggetOffers];
   if (lastStats.passiveOffer) offers.push({ id: lastStats.passiveOffer });
   $("draft-balance").textContent = `✦ ${number.format(lastStats.nuggets)}`;
-  $("nugget-choices").innerHTML = offers.map(({ id, upgrade }) => {
+  const cards = lastStats.draftCards ?? offers.map(offer => ({ ...offer, rarity: discoveryRarity(offer.id, offer.upgrade) }));
+  $("nugget-choices").innerHTML = cards.map(({ id, upgrade, rarity }) => {
     const effect = isAction(id) ? actions[id] : undefined;
     const stat = !isAction(id) ? upgrades[id] : undefined;
     const owner = isAction(id) ? actionMaterial(build, id) : undefined;
@@ -542,14 +545,13 @@ function renderNuggetChoices() {
     const color = effect?.color ?? "#bce4a0";
     const label = variant?.name ?? effect?.name ?? stat?.label;
     const category = stat ? "Passif" : variant ? "Spécialisation" : "Effet";
-    const rare = Boolean(variant) || rareDiscoveries.has(id);
     return `<div class="draft-slot"><button class="nugget-choice" data-discovery="${id}" style="--power:${color}"
-      ${upgrade ? `data-upgrade="${upgrade}"` : ""} data-rarity="${rare ? "rare" : "common"}" aria-pressed="false" title="${variant?.detail ?? effect?.detail ?? stat?.detail}"><span class="draft-face">
+      ${upgrade ? `data-upgrade="${upgrade}"` : ""} data-rarity="${rarity}" aria-pressed="false" title="${variant?.detail ?? effect?.detail ?? stat?.detail}"><span class="draft-face">
       <span class="draft-art">${effect ? `<canvas width="170" height="152" data-draft-preview="${id}" ${upgrade ? `data-preview-upgrade="${upgrade}"` : ""} aria-hidden="true"></canvas>` : `<i aria-hidden="true">${stat?.glyph}</i>`}</span>
       <span class="draft-rune" aria-hidden="true">${owner !== undefined ? materialGlyph(owner) : stat ? '◉' : '◇'}</span>
       <span class="draft-copy"><span class="draft-kind">${category}</span><strong>${label}</strong>
       <small>${variant ? `${effect?.name} · ${variant.detail}` : tier || (isAction(id) ? draftEffects[id] : `Rang ${lineage[id] + 1}`)}</small></span>
-      <span class="draft-rarity">${rare ? "Rare" : "Commune"}</span></span></button></div>`;
+      <span class="draft-rarity">${rarityLabels[rarity]}</span></span></button></div>`;
   }).join("");
   for (const [index, slot] of Array.from($("nugget-choices").querySelectorAll<HTMLElement>(".draft-slot")).entries()) {
     const card = slot.querySelector<HTMLButtonElement>(".nugget-choice")!;
@@ -917,26 +919,33 @@ function drawReactionFlashes(time: number, width: number, height: number) {
     context.strokeStyle = colors[flash.kind]!;
     context.lineWidth = Math.min(3, Math.max(1, scene.zoom * .19));
     context.beginPath();
-    if (flash.kind === ReactionFlash.Arc) {
-      paintArc(context, from.x, from.y, to.x, to.y, scene.zoom);
+    if (flash.kind === ReactionFlash.Arc || flash.kind === ReactionFlash.ArcSurge) {
+      context.globalAlpha = 1;
+      paintArc(context, from.x, from.y, to.x, to.y, scene.zoom, age, flash.kind === ReactionFlash.ArcSurge);
+      continue;
+    }
+    if (flash.kind === ReactionFlash.Poison) {
+      context.globalAlpha = 1;
+      paintPoison(context, from.x, from.y, to.x, to.y, scene.zoom, reduced ? .4 : age);
+      continue;
+    }
+    if (flash.kind === ReactionFlash.Vortex) {
+      context.globalAlpha = 1;
+      paintVortex(context, from.x, from.y, Math.abs(to.x - from.x), reduced ? .4 : age);
+      continue;
+    }
+    if (flash.kind === ReactionFlash.WaterShock || flash.kind === ReactionFlash.Blast) {
+      context.globalAlpha = 1;
+      const water = flash.kind === ReactionFlash.WaterShock;
+      paintShockWave(context, from.x, from.y, (water ? flash.ey : flash.ex - flash.x) * scene.zoom, reduced ? .55 : age, water);
       continue;
     }
     const size = Math.min(19, Math.max(3, scene.zoom * (reduced ? .68 : .55 + age * .44)));
-    if (flash.kind === ReactionFlash.Poison) {
-      for (let i = 0; i < 4; i++) {
-        const angle = i * Math.PI / 2 + flash.x;
-        const x = from.x + Math.cos(angle) * size * .72;
-        const y = from.y + Math.sin(angle) * size * .72;
-        context.moveTo(x + 1.7, y);
-        context.arc(x, y, 1.7, 0, Math.PI * 2);
-      }
-    } else {
-      context.moveTo(from.x - size, from.y);
-      context.lineTo(from.x, from.y - size);
-      context.lineTo(from.x + size, from.y);
-      context.lineTo(from.x, from.y + size);
-      context.closePath();
-    }
+    context.moveTo(from.x - size, from.y);
+    context.lineTo(from.x, from.y - size);
+    context.lineTo(from.x + size, from.y);
+    context.lineTo(from.x, from.y + size);
+    context.closePath();
     context.stroke();
   }
   for (const flash of nuggetFlashes) {
@@ -1074,10 +1083,10 @@ worker.onmessage = ({ data }: MessageEvent<WorkerOutput>) => {
       if (data.material !== null) {
         const material = materials[data.material];
         label.style.setProperty("--type", material.color);
-        const name = data.heart ? "Cœur régénérant" : data.coating === "frozen" ? "Collant gelé" : data.coating === "wet" ? "Collant rincé" :
+        const name = data.sealed ? "Surface poreuse" : data.heart ? "Cœur régénérant" : data.coating === "frozen" ? "Collant gelé" : data.coating === "wet" ? "Collant rincé" :
           data.rockGrade === undefined ? material.name : rockGrades[data.rockGrade]!.name;
         const density = data.rockGrade === undefined ? materialDensity[data.material] : `${data.rockGrade + 1}/${rockGrades.length}`;
-        const description = name + (data.nugget ? " · pépite" : "") + (data.maxHits ? ` · ${data.hits}/${data.maxHits} coups` : "") +
+        const description = name + (data.nugget ? " · pépite" : "") + (data.sealed ? " · Indestructible" : data.maxHits ? ` · ${data.hits}/${data.maxHits} coups` : "") +
           `\nDensité ${density}${data.temperature === undefined ? "" : ` · Temp. ${data.temperature} u.`}` +
           (data.coating === "frozen" ? "\nDur et cassant" : data.coating === "wet" ? "\nViscosité réduite" :
             data.material === Material.Elastic ? "\nAccélère au rebond" : data.material === Material.Ice ? "\nRebond avec très peu de perte" : "");
@@ -1201,7 +1210,15 @@ function animate(now: number) {
     send({ kind: "frame", view: { left: scene.x - halfWidth, right: scene.x + halfWidth, top: scene.y - halfHeight, bottom: scene.y + halfHeight } });
   }
   if (!workshop.open && !codex.open) {
-    renderer?.render(scene, now);
+    const lenses: number[] = [];
+    if (!reduceMotion.matches) for (let i = reactionFlashes.length - 1; i >= 0 && lenses.length < 16; i--) {
+      const { kind, x, y, ex, time } = reactionFlashes[i]!;
+      if (kind !== ReactionFlash.Vortex) continue;
+      const point = screen(x, y);
+      if (point.x < -80 || point.x > overlay.clientWidth + 80 || point.y < -80 || point.y > overlay.clientHeight + 80) continue;
+      appendVortexLens(lenses, x, y, ex - x, (now - time) / 360);
+    }
+    renderer?.render(scene, now, undefined, lenses);
     drawOverlay(now);
   }
   if (Math.floor(now / 250) !== Math.floor((now - averageFrame) / 250)) {
@@ -1293,11 +1310,12 @@ $("dev-fog").onclick = () => {
 $("locate-heart").onclick = () => {
   const heart = lastStats.devHeart;
   if (!renderer?.fogDisabled || !heart) return;
-  const closeUp = scene.zoom >= 6 && Math.hypot(scene.x - heart.x, scene.y - heart.y) < 1;
+  const regionZoom = Math.max(fitZoom(), Math.min(overlay.clientWidth, overlay.clientHeight) / (HEART_REBUILD_MAX_RADIUS * 2.45));
+  const viewingRegion = Math.abs(scene.zoom - regionZoom) < .001 &&
+    Math.hypot(scene.x - heart.x, scene.y - heart.y) < Math.min(overlay.clientWidth, overlay.clientHeight) / regionZoom / 3;
   scene.x = heart.x;
   scene.y = heart.y;
-  const regionZoom = Math.min(overlay.clientWidth, overlay.clientHeight) / (HEART_REBUILD_MAX_RADIUS * 2.45);
-  scene.zoom = Math.max(fitZoom(), closeUp ? regionZoom : 16);
+  scene.zoom = viewingRegion ? Math.max(fitZoom(), 16) : regionZoom;
   $("pixel-zoom").setAttribute("aria-pressed", "false");
   boundCamera();
 };

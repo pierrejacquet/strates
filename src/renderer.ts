@@ -18,6 +18,8 @@ uniform float u_time;
 uniform bool u_no_fog;
 uniform bool u_open_air;
 uniform bool u_interpolate_flow;
+uniform int u_vortex_count;
+uniform vec4 u_vortices[4];
 uniform vec3 u_palette[${Material.Soft + 2}];
 out vec4 color;
 
@@ -76,6 +78,16 @@ float materialPattern(int id, vec2 p) {
 void main() {
   vec2 screen = vec2(gl_FragCoord.x, u_size.y - gl_FragCoord.y);
   vec2 world = (screen - u_origin) / u_scale + u_camera;
+  for (int i = 0; i < u_vortex_count; i++) {
+    vec4 lens = u_vortices[i];
+    vec2 delta = world - lens.xy;
+    float r = length(delta) / lens.z;
+    if (r >= 1.0) continue;
+    float bend = (1.0 - r) * lens.w;
+    float swirl = bend * 0.75;
+    world = lens.xy + mat2(cos(swirl), sin(swirl), -sin(swirl), cos(swirl)) * delta * (1.0 + bend * 0.75);
+    break;
+  }
   ivec2 pixel = ivec2(floor(world));
   float vignette = smoothstep(0.46, 0.78, length((screen / u_size - 0.5) * vec2(1.0, .63)));
   vec3 sky = vec3(0.042, 0.047, 0.075) + grain(floor(world)) * 0.018;
@@ -477,7 +489,7 @@ export class Renderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.activeTexture(gl.TEXTURE0);
     const names = ["u_size", "u_origin", "u_camera", "u_scale"];
-    this.terrainUniforms = Object.fromEntries([...names, "u_time", "u_palette[0]", "u_no_fog", "u_interpolate_flow"].map(name => [name, gl.getUniformLocation(this.terrain, name)]));
+    this.terrainUniforms = Object.fromEntries([...names, "u_time", "u_palette[0]", "u_no_fog", "u_interpolate_flow", "u_vortex_count", "u_vortices[0]"].map(name => [name, gl.getUniformLocation(this.terrain, name)]));
     this.ballUniforms = Object.fromEntries([...names, "u_time"].map(name => [name, gl.getUniformLocation(this.ballProgram, name)]));
     this.flowUniforms = Object.fromEntries([...names, "u_progress"].map(name => [name, gl.getUniformLocation(this.flowProgram, name)]));
     const palette = new Float32Array((Material.Soft + 2) * 3);
@@ -541,7 +553,7 @@ export class Renderer {
     }
   }
 
-  render(camera: Camera, time: number, surface?: { width: number; height: number }) {
+  render(camera: Camera, time: number, surface?: { width: number; height: number }, vortices?: readonly number[]) {
     const gl = this.gl;
     const ratio = surface ? 1 : Math.min(1.65, window.devicePixelRatio || 1);
     const width = surface?.width ?? Math.max(1, Math.round(this.canvas.clientWidth * ratio));
@@ -591,6 +603,8 @@ export class Renderer {
     gl.uniform1f(this.terrainUniforms.u_time!, time / 1000);
     gl.uniform1i(this.terrainUniforms.u_no_fog!, Number(this.fogDisabled));
     gl.uniform1i(this.terrainUniforms.u_interpolate_flow!, Number(interpolate));
+    gl.uniform1i(this.terrainUniforms.u_vortex_count!, (vortices?.length ?? 0) / 4);
+    if (vortices?.length) gl.uniform4fv(this.terrainUniforms["u_vortices[0]"]!, vortices);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     if (!this.ballCount) return;
     gl.enable(gl.BLEND);

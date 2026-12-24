@@ -12,7 +12,7 @@ export type Reaction = { title: string; detail: string; sample: Sample | Action;
 
 export const terrains = (Object.keys(materials).map(Number) as Terrain[]).filter(material => material !== M.Soft);
 export const substances = [M.Air, ...terrains];
-export const states: BallState[] = ["neutral", "fire", "frost", "pierce", "shock", "ricochet", "gravity", "poison", "arc", "laser"];
+export const states: BallState[] = ["neutral", "fire", "frost", "pierce", "shock", "ricochet", "gravity", "poison", "arc", "laser", "vortex"];
 export const materialName = (id: M) => id === M.Air ? "Air" : materials[id].name;
 export const materialColor = (id: M) => id === M.Air ? "#acb4b0" : materials[id].color;
 export const stateName = (id: BallState) => {
@@ -60,11 +60,12 @@ export function ballContact(state: BallState, target: M): Reaction {
     ? response("Rebond propulsé", "L’élastique accélère la bille. La charge de rebond est conservée.", "ricochet")
     : response("Rebond sans perte", actions.ricochet.detail, "ricochet", true);
   if (state === "shock" && target === M.Elastic) return response("Choc concentré", "L’élastique absorbe l’onde de choc. L’énergie se concentre sur le pixel touché pour le fissurer ou le briser.", "shock", true);
-  if (state === "shock" && isSolid(target)) return response("Choc de zone", "Le prochain impact solide qui inflige des dégâts frappe plus fort et dans un rayon élargi. Le choc est ensuite consommé.", "shock", true);
+  if (state === "shock" && isSolid(target)) return response("Choc de zone", "Au rang I, la cible directe prend deux dégâts. L’onde retire un point de résistance dans un rayon de deux cellules. Le choc est ensuite consommé.", "shock", true);
   if (state === "shock" && target === M.Water) return response("Onde dans l’eau", `Le choc se propage dans l’eau connectée et retire un point de résistance aux parois atteintes, jusqu’à ${WATER_SHOCK_RANGE} cellules du contact dans l’eau.`, "shock", true);
   if (state === "poison" && isSolid(target)) return response("Corrosion", "Le venin ronge le point touché et se propage dans les solides voisins. Les cellules rongées ne cicatrisent pas à cet impact.", "poison", true);
+  if (state === "vortex" && (target === M.Water || target === M.Steam)) return response("Aspiration", "Le trou noir rapproche l’eau et la vapeur par petites pulsations. Les fluides restent dans le plateau.", "vortex", true);
   if (state === "arc" && target === M.Water) return response("Conduction", "La décharge traverse la poche d’eau et frappe les blocs qui la bordent. Une bille peut ainsi atteindre plusieurs berges sans les toucher.", "arc", true);
-  if (state === "arc" && isSolid(target)) return response("Foudre proche", "La bille frappe par intermittence les parois à portée. Chaque éclair retire un point de résistance au bloc qu’il atteint.", "arc", true);
+  if (state === "arc" && isSolid(target)) return response("Décharge", "Au rang I, la bille foudroie jusqu’à deux parois à 11 cellules. La cible la plus proche subit 2 dégâts, les autres 1. Surtension porte le premier impact à 4 dégâts.", "arc", true);
   if (state === "laser" && target === M.Air) return response("Rayon en attente", "Chaque rayon s’allume dès qu’il trouve un solide ou de l’eau dans sa direction, à portée.", "laser");
   if (state === "laser" && target === M.Water) return response("Vaporisation en ligne", "Le rayon vaporise l’eau à portée sur son trajet. La vapeur produite est plus chaude que celle créée au contact d’une bille en feu.", "steam", true, M.Steam);
   if (state === "laser" && target === M.Ice) return response("Réflexion et fonte", "Une partie du rayon se réfléchit à la surface. La glace chauffe et peut fondre le long du rayon transmis.", "laser", true, M.Water);

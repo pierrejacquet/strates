@@ -42,6 +42,7 @@ const ballMarks: Record<BallState, string> = {
   poison: "M16 8v16m-7-12 14 8m-14 0 14-8",
   arc: "M17 8l-7 10h6l-1 6 8-11h-7z",
   laser: "M7 16h18m-14-4-4 4 4 4m10-8 4 4-4 4",
+  vortex: "M9 10c6-7 19-1 16 7s-14 10-17 3 6-12 11-7-2 8-5 5",
 };
 const icons = new Map<string, string>();
 

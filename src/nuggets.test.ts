@@ -1,11 +1,55 @@
 import { describe, expect, it } from "vitest";
-import { BALL_FRAME_STRIDE, BEAM_FRAME_STRIDE, BallEffect, Material, NUGGET_IMPACT, ReactionFlash, TILE, arcProfile, initialLineage, isPower, liveBoostPrice } from "./rules.js";
+import { BALL_FRAME_STRIDE, BEAM_FRAME_STRIDE, BallEffect, Material, NUGGET_IMPACT, ReactionFlash, TILE, arcProfile, initialLineage, isPower, isRareDiscovery, liveBoostPrice } from "./rules.js";
+import { nuggetDraft, rollDiscoveryCards } from "./nuggets.js";
+import type { DraftCard } from "./rules.js";
 import { Simulation } from "./simulation.js";
 
 describe("pépites et réactions", () => {
+  it("tire la rareté de chaque carte et garantit seulement les niveaux en retard", () => {
+    const candidates: DraftCard[] = [
+      { id: "ignite", rarity: "common" }, { id: "freeze", rarity: "common" }, { id: "accelerate", rarity: "common" },
+      { id: "poison", rarity: "rare" }, { id: "arc", rarity: "rare" }, { id: "magnet", rarity: "rare" },
+      { id: "vortex", rarity: "legendary" }, { id: "laser", rarity: "legendary" },
+    ];
+    const counts = { common: 0, rare: 0, legendary: 0 };
+    let multipleRares = 0;
+    for (let seed = 0; seed < 2048; seed++) {
+      const { cards } = rollDiscoveryCards(seed, 0, candidates, {});
+      for (const card of cards) counts[card.rarity]++;
+      if (cards.filter(card => card.rarity === "rare").length > 1) multipleRares++;
+    }
+    expect(counts.legendary / (2048 * 3)).toBeCloseTo(.05, 2);
+    expect(counts.rare / (2048 * 3)).toBeCloseTo(.23, 2);
+    expect(multipleRares).toBeGreaterThan(0);
+    const both = rollDiscoveryCards(42, 0, candidates, { rare: 5, legendary: 10 });
+    expect(both.cards.map(card => card.rarity)).toEqual(expect.arrayContaining(["rare", "legendary"]));
+    expect(both.drought).toMatchObject({ rare: 0, legendary: 0 });
+    const unavailable = rollDiscoveryCards(42, 0, candidates.filter(card => card.rarity !== "legendary"), { legendary: 10 });
+    expect(unavailable.drought.legendary).toBe(10);
+  });
+
+  it("conserve l’ancienne distribution pour les tirages déjà payés avec ces règles", () => {
+    let rares = 0;
+    let lasers = 0;
+    for (let seed = 0; seed < 2048; seed++) {
+      const draw = nuggetDraft(seed, 0, () => false);
+      const rareCount = draw.filter(isRareDiscovery).length;
+      expect(rareCount).toBeLessThanOrEqual(1);
+      rares += rareCount;
+      lasers += Number(draw.includes("laser"));
+      expect(nuggetDraft(seed, 0, action => isRareDiscovery(action) && action !== "laser").includes("laser"))
+        .toBe(draw.includes("laser"));
+    }
+    expect(rares / 2048).toBeGreaterThan(.34);
+    expect(rares / 2048).toBeLessThan(.42);
+    expect(lasers / 2048).toBeGreaterThan(.04);
+    expect(lasers / 2048).toBeLessThan(.08);
+    expect(nuggetDraft(42, 0, action => action !== "laser")).toEqual(["laser"]);
+  });
+
   it("récolte des filons uniques et conserve leurs pépites, le rang et le tir d’essai", () => {
     const world = new Simulation(512, 512);
-    world.load(593417);
+    world.load(593427);
     const origin = world.snapshot();
     expect(origin.deposits!.length).toBeGreaterThan(10);
     const index = origin.deposits![0]!;
@@ -58,7 +102,7 @@ describe("pépites et réactions", () => {
     world.paintSample(24, 21, 8, 1, Material.Rock);
     world.addSampleBall(21.5, 21.5, .5, 0, []);
     const save = world.snapshot();
-    const campaign = { ...save, seed: 448, nuggets: 0, draftTicket: true, touched: [Material.Rock, Material.Ice],
+    const campaign = { ...save, seed: 448, nuggets: 0, draftTicket: true, draftRules: 2, touched: [Material.Rock, Material.Ice],
       build: { [Material.Rock]: ["laser"], [Material.Ice]: ["arc", "poison"] }, powers: {
       laser: { rank: 1, equipped: true },
       arc: { rank: 3, equipped: true, baseRank: 1, upgrades: ["tempo", "range"] },
@@ -93,17 +137,20 @@ describe("pépites et réactions", () => {
     expect(world.redeemNugget("laser", Material.Rock, "fan").ok).toBe(false);
     expect(world.stats().draft.price).toBe(10);
     expect(world.openDraft().ok).toBe(true);
-    expect(world.redeemNugget("laser", Material.Rock, "range").ok).toBe(true);
+    const next = world.stats().nuggetOffers.find(offer => offer.id === "laser");
+    expect(next?.upgrade).toBe("orbit");
+    expect(world.redeemNugget("laser", Material.Rock, "orbit").ok).toBe(true);
     const resumed = new Simulation(TILE, TILE);
     resumed.restore(world.snapshot());
-    expect(resumed.stats()).toMatchObject({ nuggets: 10, powers: { laser: { rank: 3, baseRank: 3, upgrades: ["fan", "range"] } } });
-    resumed.paintSample(45, 22, 1, 3, Material.Rock, { grade: 2, heat: 30 });
-    resumed.paintSample(13, 6, 1, 35, Material.Rock, { grade: 2, heat: 30 });
-    resumed.addSampleBall(20.5, 23.5, .61, 0, []);
+    expect(resumed.stats()).toMatchObject({ nuggets: 10, powers: { laser: { rank: 3, baseRank: 3, upgrades: ["fan", "orbit"] } } });
+    for (const [x, y, w, h] of [[17, 17, 18, 1], [17, 34, 18, 1], [17, 18, 1, 16], [34, 18, 1, 16]] as const) {
+      resumed.paintSample(x, y, w, h, Material.Rock, { grade: 2, heat: 30 });
+    }
+    resumed.addSampleBall(25.5, 25.5, .15, 0, []);
     resumed["applyActions"](resumed.balls[0]!, Material.Rock);
     const { beams } = resumed.frame();
     expect(beams).toHaveLength(3 * BEAM_FRAME_STRIDE);
-    expect(beams[2]).toBeCloseTo(46);
+    expect(beams[2]).toBeGreaterThan(33);
     const vectors = [0, BEAM_FRAME_STRIDE, 2 * BEAM_FRAME_STRIDE].map(offset => {
       const dx = beams[offset + 2]! - beams[offset]!;
       const dy = beams[offset + 3]! - beams[offset + 1]!;
@@ -152,10 +199,99 @@ describe("pépites et réactions", () => {
     };
     const baseRange = arcProfile(1).range;
     const extendedRange = arcProfile(1, ["range"]).range;
-    expect(run(false, baseRange - 1)).toBe(2);
+    expect(run(false, baseRange - 1)).toBe(1);
     expect(run(false, baseRange + 2)).toBe(3);
-    expect(run(true, baseRange + 2)).toBe(2);
+    expect(run(true, baseRange + 2)).toBe(1);
     expect(run(true, extendedRange + 2)).toBe(3);
+  });
+
+  it("déclenche la Surtension et retire quatre points à la cible principale", () => {
+    const world = new Simulation(TILE, TILE);
+    world.paintSample(26, 22, 1, 1, Material.Rock, { grade: 2, heat: 30 });
+    world.paintSample(20, 15, 1, 1, Material.Rock, { grade: 2, heat: 30 });
+    world.addSampleBall(20.5, 22.5, .15, 0, ["arc"], undefined, "force");
+    world.step();
+    expect(world.integrity[22 * TILE + 26]).toBe(2);
+    expect(world.integrity[15 * TILE + 20]).toBe(5);
+    expect(world.frame().reactions[0]).toBe(ReactionFlash.ArcSurge);
+  });
+
+  it("fait pivoter la lame en vol sans déplacer la bille autour de sa cible", () => {
+    const world = new Simulation(TILE, TILE);
+    world.paintSample(27, 21, 2, 15, Material.Rock, { grade: 2, heat: 30 });
+    world.paintSample(17, 29, 10, 2, Material.Rock, { grade: 2, heat: 30 });
+    world.addSampleBall(20.5, 23.5, .15, 0, ["laser"], undefined, "orbit");
+    const initial = world.frame().beams;
+    expect(initial[3]).toBeCloseTo(initial[1]!);
+    for (let tick = 0; tick < 8; tick++) world.step();
+    const turned = world.frame().beams;
+    expect(turned[3]! - turned[1]!).toBeGreaterThan(2);
+    expect(world.balls[0]!.y).toBeCloseTo(23.5);
+  });
+
+  it("le Trou noir attire les fluides sans les consommer ni les faire traverser la roche", () => {
+    const world = new Simulation(TILE, TILE);
+    world.paintSample(23, 20, 1, 1, Material.Water);
+    world.paintSample(20, 17, 1, 1, Material.Steam);
+    world.paintSample(17, 20, 1, 1, Material.Steam);
+    world.paintSample(18, 20, 1, 1, Material.Rock);
+    world.addSampleBall(20.5, 20.5, .15, 0, ["vortex"]);
+    world["pullFluids"](world.balls[0]!, 20, 20);
+    expect(world.material[20 * TILE + 22]).toBe(Material.Water);
+    expect(world.material[18 * TILE + 20]).toBe(Material.Steam);
+    expect(world.material[20 * TILE + 17]).toBe(Material.Steam);
+    expect(world.material.filter(cell => cell === Material.Water || cell === Material.Steam)).toHaveLength(3);
+    expect(world.frame().reactions[0]).toBe(ReactionFlash.Vortex);
+  });
+
+  it("la corrosion vive de Morsure acide applique deux dégâts en six pas", () => {
+    const world = new Simulation(TILE, TILE);
+    world.paintSample(22, 20, 1, 1, Material.Rock, { grade: 2, heat: 30 });
+    world["infect"](22, 20, 1, ["scour", "tempo"]);
+    for (let tick = 0; tick < 5; tick++) world.step();
+    expect(world.integrity[20 * TILE + 22]).toBe(6);
+    world.step();
+    expect(world.integrity[20 * TILE + 22]).toBe(4);
+    expect(world.frame().reactions[0]).toBe(ReactionFlash.Poison);
+  });
+
+  it("limite Zone d’impact au rang I aux quatre voisins directs", () => {
+    const world = new Simulation(TILE, TILE);
+    world.paintSample(20, 20, 5, 5, Material.Rock, { grade: 2, heat: 30 });
+    world.restore({ ...world.snapshot(), lineage: { ...initialLineage, power: 1 } });
+    world.addSampleBall(18.5, 22.5, .15, 0, []);
+    world["damage"](world.balls[0]!, 22, 22, .15, false, true);
+    expect(world.integrity[22 * TILE + 22]).toBe(5);
+    expect(world.integrity[22 * TILE + 23]).toBe(5);
+    expect(world.integrity[23 * TILE + 23]).toBe(6);
+    expect(world.integrity[22 * TILE + 24]).toBe(6);
+  });
+
+  it("différencie l’anneau et le coin de rupture sur la même paroi", () => {
+    const run = (upgrade: "ring" | "breaker") => {
+      const world = new Simulation(TILE, TILE);
+      world.paintSample(23, 18, 5, 9, Material.Rock, { grade: 2, heat: 30 });
+      world.addSampleBall(22, 22.5, .25, 0, ["shock"], undefined, upgrade);
+      for (let tick = 0; tick < 5; tick++) world.step();
+      return [world.integrity[22 * TILE + 23], world.integrity[25 * TILE + 23]];
+    };
+    expect(run("ring")).toEqual([4, 5]);
+    expect(run("breaker")).toEqual([2, 6]);
+  });
+
+  it("dépense une charge sur l’élastique seulement avec Ressort armé", () => {
+    const run = (upgrade?: "spring") => {
+      const world = new Simulation(TILE, TILE);
+      world.paintSample(23, 19, 1, 7, Material.Elastic);
+      world.addSampleBall(22, 22.5, .5, 0, ["ricochet"], undefined, upgrade);
+      world.step();
+      world.step();
+      const ball = world.balls[0]!;
+      return { vx: ball.vx, charges: ball.ricochet };
+    };
+    expect(run()).toMatchObject({ charges: 3 });
+    expect(run("spring")).toMatchObject({ charges: 2 });
+    expect(run("spring").vx).toBeLessThan(run().vx);
   });
 
   it("suit la bille et traverse le bon bloc à chaque coin d’un rayon diagonal", () => {
@@ -265,7 +401,7 @@ describe("pépites et réactions", () => {
     world.paintSample(27, 21, 1, 1, Material.Rock, { grade: 1, heat: 30 });
     world.addSampleBall(21.5, 21.5, .5, 0, ["arc"]);
     world.step();
-    expect(world.integrity[21 * TILE + 27]).toBe(2);
+    expect(world.integrity[21 * TILE + 27]).toBe(1);
     expect(world.frame().reactions[0]).toBe(ReactionFlash.Arc);
   });
 

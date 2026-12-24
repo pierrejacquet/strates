@@ -4,11 +4,12 @@ import {
   ROCK_RESTITUTION, ROCK_STRESS_COLD, ROCK_STRESS_HOT, WATER_SHOCK_CELLS, WATER_SHOCK_RANGE, WET_ADHESIVE_MOBILITY,
   NUGGET_IMPACT, ReactionFlash, SHOCK_IMPACT, STANDARD_ROCK, START_CAVITY_RADIUS, START_ROCK_RADIUS, STARTING_CURRENCY, heatThresholds, rockGrades,
   TILE, WIDTH, actionMaterial, actionUnlocked, actions, budget, costOf, descentThreshold, initialLineage, isSolid, layerProfile, launchRadius, launchSpeed, lineageCost, liveBoostPrice, materials, passiveMaxRank, passivePrerequisites, passiveThresholds, shotRecoveryTicks,
-  DEFAULT_MATTER_BUDGET, MAX_ARC_RANGE, arcProfile, isPower, MAX_POWER_RANK, pointsFor, powerVariants, powers, shotCost, startingBuild,
-  HEART_CAVITY_RADIUS, HEART_DIAMETER, HEART_HITS, HEART_IMPACT, HEART_REBUILD_MIN_TICKS, HEART_REBUILD_PER_STEP, HEART_REBUILD_MAX_RADIUS, HEART_REWARD, HEART_TILE, SURFACE_HEIGHT, heartRebuildRadius, minimumHeartDistance,
+  DEFAULT_MATTER_BUDGET, MAX_ARC_RANGE, arcProfile, impactRadius, isPower, MAX_POWER_RANK, nuggetPool, pointsFor, powerVariants, powers, shotCost, startingBuild,
+  HEART_CAVITY_RADIUS, HEART_DIAMETER, HEART_HITS, HEART_IMPACT, HEART_REBUILD_MIN_TICKS, HEART_REBUILD_PER_STEP, HEART_REBUILD_MAX_RADIUS, HEART_REWARD, HEART_TILE, SURFACE_HEIGHT, SURFACE_VENT_INTERVAL, heartRebuildRadius, minimumHeartDistance,
 } from "./rules.js";
-import type { Action, Build, ConfigurationResult, FieldView, Lineage, NuggetOffer, PixelInspection, PowerLoadout, PowerUpgrade, Shot, Stats, Terrain } from "./rules.js";
-import { nuggetDraft, nuggetSpecialization, placeNuggets } from "./nuggets.js";
+import type { Action, Build, ConfigurationResult, DraftCard, FieldView, Lineage, NuggetOffer, PixelInspection, PowerLoadout, PowerUpgrade, Shot, Stats, Terrain } from "./rules.js";
+import { NUGGET_LAYOUT, discoveryRarity, nuggetDraft, nuggetSpecialization, placeNuggets, rollDiscoveryCards } from "./nuggets.js";
+import type { DraftDrought } from "./nuggets.js";
 import { generateBiomePatches } from "./terrain-generation.js";
 
 type Ball = {
@@ -21,12 +22,16 @@ type Ball = {
   laserUntil?: number; laserActive?: boolean; beamX?: number; beamY?: number;
   transmittedX?: number; transmittedY?: number; reflectedX?: number; reflectedY?: number;
   laserUpgrades?: PowerUpgrade[]; arcUpgrades?: PowerUpgrade[]; sideBeams?: number[];
+  poisonUpgrades?: PowerUpgrade[]; vortexUpgrades?: PowerUpgrade[];
+  vortexUntil?: number; vortexNext?: number; laserPhaseStart?: number;
   liftLockedUntil?: number; gasEscape?: number;
   poisonRank?: number; arcRank?: number; laserRank?: number; shockRank?: number;
+  shockUpgrades?: PowerUpgrade[]; ricochetUpgrades?: PowerUpgrade[]; glanceReadyAt?: number;
   spin?: number; rotation?: number;
 };
 type Regrowth = { at: number; kind: Material.Adhesive | Material.Ice | Material.Rock; heart?: true; retries?: number };
-type Heart = { index: number; extracted: boolean; shape?: 1; maxHits?: number; lastHit?: number; laserReadyAt?: number };
+type Corrosion = { at: number; hops: number; damage?: number; delay?: number; from?: number };
+type Heart = { index: number; extracted: boolean; shape?: 1; maxHits?: number };
 const LEGACY_DRY_GAS = 9;
 const migrateMaterial = (material: Material | typeof LEGACY_DRY_GAS) =>
   material === LEGACY_DRY_GAS ? Material.Steam : material === Material.Soft ? Material.Rock : material;
@@ -47,10 +52,10 @@ export type CampaignSnapshot = {
   laserRules?: 2;
   fieldActions?: Action[];
   arrivalShot?: boolean;
-  nuggets?: number; nuggetsSpent?: number; deposits?: number[]; nuggetRules?: 2; trials?: Action[];
-  draftTicket?: boolean; draftRules?: 2; legacyPaidDraft?: boolean; debt?: number;
+  nuggets?: number; nuggetsSpent?: number; deposits?: number[]; nuggetRules?: 2 | typeof NUGGET_LAYOUT; trials?: Action[];
+  draftTicket?: boolean; draftRules?: 2 | 3 | 4; draftCards?: DraftCard[]; draftDrought?: DraftDrought; legacyPaidDraft?: boolean; debt?: number;
   powers?: PowerLoadout;
-  corrosion?: [number, { at: number; hops: number }][]; regrowth?: [number, number | Regrowth][];
+  corrosion?: [number, Corrosion][]; regrowth?: [number, number | Regrowth][];
   heart?: Heart;
   surface?: true;
 };
@@ -70,7 +75,7 @@ const LASER_STEAM_HEAT = 185;
 const LASER_DAMAGE_INTERVAL = 18;
 const MAX_CORROSION = 384;
 const MAX_REGROWTH = 256;
-const MAX_HEART_REGROWTH = 4096;
+const MAX_HEART_REGROWTH = 8192;
 const HEART_PATTERN = [
   "....1...1....",
   "...121.121...",
@@ -135,22 +140,28 @@ export class Simulation {
   private readonly impacts = new Float32Array(MAX_IMPACTS * 3);
   private impactCount = 0;
   private pulseSlots = 120;
+  private vortexSlots = 18;
   private readonly reactionFlashes: number[] = [];
   private deposits = new Set<number>();
   private readonly oreChunks: Uint8Array;
   private nuggets = 0;
   private nuggetsSpent = 0;
   private draftTicket = false;
+  private legacyDraftVersion: 2 | 3 | undefined;
+  private draftCards: DraftCard[] | undefined;
+  private draftDrought: DraftDrought = {};
   private legacyPaidDraft = false;
   private debt = 0;
   private trials: Action[] = [];
   private powers: PowerLoadout = {};
-  private corrosion = new Map<number, { at: number; hops: number }>();
+  private corrosion = new Map<number, Corrosion>();
   private regrowth = new Map<number, Regrowth>();
   private heart: Heart | undefined;
   private readonly heartCells = new Map<number, number>();
   private readonly heartChunks = new Set<number>();
   private surface = false;
+  private readonly ground: Uint8Array;
+  private readonly ventReady: Uint32Array;
   private debugFog = false;
   private devMaterials = false;
   private previewBuild = false;
@@ -191,6 +202,8 @@ export class Simulation {
   constructor(readonly width = WIDTH, readonly height = HEIGHT, private readonly preview = false) {
     if (width < TILE || height < TILE || width % TILE || height % TILE) throw new RangeError("Terrain incompatible avec la taille des blocs.");
     this.columns = width / TILE;
+    this.ground = new Uint8Array(width);
+    this.ventReady = new Uint32Array(width);
     this.rows = height / TILE;
     const cells = width * height;
     const chunks = this.columns * this.rows;
@@ -298,8 +311,7 @@ export class Simulation {
       const dx = (x - centerX) * 0.84;
       return Math.sqrt(Math.max(0, chamber * chamber - dx * dx)) * (0.88 + 0.09 * Math.cos(x / 28) + 0.06 * Math.sin(x / 13));
     });
-    const surface = Uint8Array.from({ length: this.width }, (_, x) => this.surface
-      ? SURFACE_HEIGHT + Math.round(3 * Math.sin(x / 33 + this.seed % 91) + 2 * Math.sin(x / 11)) : 0);
+    this.setGroundProfile();
 
     for (let y = 0; y < this.height; y++) {
       const yWarp = Math.sin(y / 37) * 24 + Math.sin(y / 119) * 29;
@@ -310,9 +322,10 @@ export class Simulation {
         const chunk = this.chunk(x, y);
         let material = Material.Air;
         let grade = STANDARD_ROCK;
-        const fromSurface = y - surface[x]!;
+        const fromSurface = y - this.ground[x]!;
+        const ground = this.surface && fromSurface === 0;
         if (fromSurface >= 0 && Math.abs(dy) >= wall[x]! &&
-            !(this.surface && fromSurface < 144 && Math.abs((x + ventDrift) % 509 - 254) < 6 - fromSurface / 32)) {
+            !(this.surface && fromSurface > 0 && fromSurface < 144 && Math.abs((x + ventDrift) % 509 - 254) < 6 - fromSurface / 32)) {
           material = Material.Rock;
           const dx = x - centerX;
           if ((!this.surface || fromSurface > 4) && dx * dx + dy * dy > START_ROCK_RADIUS * START_ROCK_RADIUS) {
@@ -327,7 +340,7 @@ export class Simulation {
             }
           }
         }
-        const objective = Number(isSolid(material));
+        const objective = Number(!ground && isSolid(material));
         this.material[idx] = material;
         this.objective[idx] = objective;
         this.temperature[idx] = material === Material.Air ? 30 : materials[material].heat;
@@ -347,10 +360,65 @@ export class Simulation {
     }
     this.generateReservoirs(centerX, centerY);
     this.placeHeart();
+    this.fortifyHeartGround(centerX, centerY);
     this.loadDeposits();
     this.discoverStartingCave(centerX, centerY, chamber);
     if (this.surface) this.exposeSurface(SURFACE_HEIGHT + 8);
     if (this.debugFog) this.queueAllTiles();
+  }
+
+  private setGroundProfile() {
+    for (let x = 0; x < this.width; x++) {
+      this.ground[x] = this.surface ? SURFACE_HEIGHT + Math.round(3 * Math.sin(x / 33 + this.seed % 91) + 2 * Math.sin(x / 11)) : 0;
+      this.ventReady[x] = (x * 17) % SURFACE_VENT_INTERVAL;
+    }
+  }
+
+  private fortifyHeartGround(startX: number, startY: number) {
+    if (!this.heart || this.heart.extracted) return;
+    const cx = this.heart.index % this.width;
+    const cy = Math.floor(this.heart.index / this.width);
+    for (let y = Math.max(0, cy - HEART_REBUILD_MAX_RADIUS); y <= Math.min(this.height - 1, cy + HEART_REBUILD_MAX_RADIUS); y++) {
+      for (let x = Math.max(0, cx - HEART_REBUILD_MAX_RADIUS); x <= Math.min(this.width - 1, cx + HEART_REBUILD_MAX_RADIUS); x++) {
+        const index = y * this.width + x;
+        if (this.material[index] !== Material.Rock || !this.objective[index] || this.heartCells.has(index) ||
+            (x - startX) ** 2 + (y - startY) ** 2 < 64 ** 2) continue;
+        const influence = this.heartInfluence(x, y);
+        const grade = influence <= .74 ? 2 : influence <= 1 ? 1 : 0;
+        if (grade <= this.rockGrade(index)) continue;
+        this.setRockGrade(index, grade);
+        this.integrity[index] = rockGrades[grade]!.hits;
+      }
+    }
+  }
+
+  private sealGround() {
+    if (!this.surface) return;
+    for (let x = 0; x < this.width; x++) {
+      const ground = this.ground[x]!;
+      for (let y = 0; y <= ground; y++) {
+        const index = y * this.width + x;
+        if (this.objective[index]) {
+          const chunk = this.chunk(x, y);
+          this.objective[index] = 0;
+          this.remaining[chunk] = this.remaining[chunk]! - 1;
+          this.target--;
+        }
+        if (y < ground && (this.material[index] === Material.Air || this.material[index] === Material.Steam)) continue;
+        this.material[index] = y === ground ? Material.Rock : Material.Air;
+        this.temperature[index] = 30;
+        this.integrity[index] = y === ground ? 1 : 0;
+        this.setRockGrade(index, STANDARD_ROCK);
+      }
+    }
+  }
+
+  private groundClearance(x: number, radius: number) {
+    let ground = 0;
+    for (let column = Math.max(0, Math.floor(x - radius)); column <= Math.min(this.width - 1, Math.floor(x + radius)); column++) {
+      ground = Math.max(ground, this.ground[column]!);
+    }
+    return ground + 1 + radius;
   }
 
   private exposeSurface(skyDepth: number) {
@@ -552,53 +620,92 @@ export class Simulation {
     return { ok: true, charge: 0 };
   }
 
-  private loadDeposits(saved?: number[], rules?: 2) {
-    const remaining = saved?.filter(index => this.material[index] === Material.Rock && this.objective[index]);
-    this.deposits = remaining && rules === 2 ? new Set(remaining)
-      : placeNuggets(this.seed, this.width, this.height, this.material, this.objective, remaining?.length);
-    for (const index of this.heartCells.keys()) this.deposits.delete(index);
+  private loadDeposits(saved?: number[], rules?: CampaignSnapshot["nuggetRules"]) {
+    const remaining = saved?.filter(index => this.material[index] === Material.Rock && this.objective[index] && !this.heartCells.has(index));
+    this.deposits = remaining && rules === NUGGET_LAYOUT ? new Set(remaining)
+      : placeNuggets(this.seed, this.width, this.height, this.material, this.objective, remaining?.length, this.heartCells);
     this.oreChunks.fill(0);
     for (const index of this.deposits) this.oreChunks[this.chunk(index % this.width, Math.floor(index / this.width))] = 1;
   }
 
-  private nuggetOffers(open = this.draftTicket): NuggetOffer[] {
-    const inherited = (Object.keys(actions) as Action[]).filter(action =>
+  private inheritedDiscoveries() {
+    return (Object.keys(actions) as Action[]).filter(action =>
       actionMaterial(this.build, action) === undefined &&
       (this.legacyActions.includes(action) || (isPower(action) && this.powers[action] !== undefined)));
-    const canBind = this.devMaterials || this.touched.some(material => (this.build[material]?.length ?? 0) < 10);
-    if (!open) return canBind ? inherited.slice(0, 3).map(id => ({ id })) : [];
+  }
+
+  private canBindDiscovery() {
+    return this.devMaterials || this.touched.some(material => (this.build[material]?.length ?? 0) < 10);
+  }
+
+  private nuggetOffers(): NuggetOffer[] {
+    if (this.draftCards) return this.draftCards.flatMap(({ id, upgrade }) =>
+      Object.hasOwn(actions, id) ? [{ id: id as Action, ...(upgrade ? { upgrade } : {}) }] : []);
+    const inherited = this.inheritedDiscoveries();
+    const canBind = this.canBindDiscovery();
+    if (!this.draftTicket) return canBind ? inherited.slice(0, 3).map(id => ({ id })) : [];
+    const legacyVariants: Partial<Record<Action, PowerUpgrade[]>> = {
+      laser: ["fan", "range", "force"], arc: ["range", "branches", "tempo", "force"],
+    };
     const rolled = nuggetDraft(this.seed, this.nuggetsSpent, action => {
       if (inherited.includes(action)) return true;
       if (actionMaterial(this.build, action) === undefined) return !canBind;
       if (!isPower(action)) return true;
       const current = this.powers[action];
-      return powerVariants[action] ? (current?.upgrades?.length ?? 0) >= 2 : (current?.rank ?? 1) >= MAX_POWER_RANK;
-    });
-    return rolled.slice(0, this.passiveOffer(open) === undefined ? 3 : 2).map(id => {
-      if (!isPower(id) || actionMaterial(this.build, id) === undefined || !powerVariants[id]) return { id };
+      return legacyVariants[action] ? (current?.upgrades?.length ?? 0) >= 2 : (current?.rank ?? 1) >= MAX_POWER_RANK;
+    }, this.legacyDraftVersion !== 3);
+    return rolled.slice(0, this.passiveOffer() === undefined ? 3 : 2).map(id => {
+      if (!isPower(id) || actionMaterial(this.build, id) === undefined || !legacyVariants[id]) return { id };
       const owned = this.powers[id]?.upgrades ?? [];
-      const available = (Object.keys(powerVariants[id]) as PowerUpgrade[]).filter(upgrade => !owned.includes(upgrade));
+      const available = legacyVariants[id].filter(upgrade => !owned.includes(upgrade));
       const upgrade = nuggetSpecialization(this.seed ^ powers.indexOf(id), this.nuggetsSpent, available);
       return upgrade ? { id, upgrade } : { id };
     });
   }
 
-  private passiveOffer(open = this.draftTicket) {
-    if (!open) return undefined;
-    const candidates = (Object.keys(passiveThresholds) as (keyof Lineage)[]).filter(key => {
+  private passiveCandidates() {
+    return (Object.keys(passiveThresholds) as (keyof Lineage)[]).filter(key => {
       const prerequisite = passivePrerequisites[key];
       return (!this.legacyPaidDraft || this.total >= passiveThresholds[key]) && this.lineage[key] < passiveMaxRank(key) &&
         (prerequisite === undefined || this.lineage[prerequisite] > 0);
     });
+  }
+
+  private passiveOffer() {
+    if (this.draftCards) return this.draftCards.find(card => Object.hasOwn(passiveThresholds, card.id))?.id as keyof Lineage | undefined;
+    if (!this.draftTicket) return undefined;
+    const candidates = this.passiveCandidates();
     if (!candidates.length) return undefined;
     return candidates[((this.seed ^ this.nuggetsSpent) >>> 0) % candidates.length];
+  }
+
+  private draftCandidates(): DraftCard[] {
+    const cards: DraftCard[] = this.passiveCandidates().map(id => ({ id, rarity: discoveryRarity(id) }));
+    const inherited = this.inheritedDiscoveries();
+    const canBind = this.canBindDiscovery();
+    for (const id of nuggetPool) {
+      if (inherited.includes(id)) continue;
+      if (actionMaterial(this.build, id) === undefined) {
+        if (canBind) cards.push({ id, rarity: discoveryRarity(id) });
+      } else if (isPower(id)) {
+        const power = this.powers[id];
+        const variants = powerVariants[id];
+        if (variants) {
+          if ((power?.upgrades?.length ?? 0) >= 2) continue;
+          for (const upgrade of Object.keys(variants) as PowerUpgrade[]) {
+            if (!power?.upgrades?.includes(upgrade)) cards.push({ id, upgrade, rarity: discoveryRarity(id, upgrade) });
+          }
+        } else if ((power?.rank ?? 1) < MAX_POWER_RANK) cards.push({ id, rarity: discoveryRarity(id) });
+      }
+    }
+    return cards;
   }
 
   private draftGate() {
     return {
       price: Math.ceil(8 * 1.18 ** this.nuggetsSpent),
       opened: this.draftTicket,
-      complete: this.passiveOffer(true) === undefined && this.nuggetOffers(true).length === 0,
+      complete: !this.draftTicket && !this.draftCandidates().length,
     };
   }
 
@@ -610,18 +717,24 @@ export class Simulation {
     }
     this.nuggets -= gate.price;
     this.draftTicket = true;
+    const draw = rollDiscoveryCards(this.seed, this.nuggetsSpent, this.draftCandidates(), this.draftDrought);
+    this.draftCards = draw.cards;
+    this.draftDrought = draw.drought;
     return { ok: true, charge: 0 };
   }
 
   private finishDraft() {
     if (!this.draftTicket) return;
     this.draftTicket = false;
+    this.legacyDraftVersion = undefined;
+    this.draftCards = undefined;
     this.legacyPaidDraft = false;
     this.nuggetsSpent++;
   }
 
   redeemPassive(stat: keyof Lineage): ConfigurationResult {
-    if (!Object.hasOwn(passiveThresholds, stat) || stat !== this.passiveOffer()) {
+    if (!Object.hasOwn(passiveThresholds, stat) ||
+        (this.draftCards ? !this.draftCards.some(card => card.id === stat) : stat !== this.passiveOffer())) {
       return { ok: false, message: "Cette découverte n’est plus disponible." };
     }
     const result = this.setLineage({ ...this.lineage, [stat]: this.lineage[stat] + 1 }, true, true);
@@ -646,7 +759,8 @@ export class Simulation {
     if (isPower(action)) {
       const current = loadout[action];
       const rank = current?.rank ?? 0;
-      const variants = powerVariants[action];
+      const legacyRank = !upgrade && (action === "shock" || action === "ricochet" || this.legacyDraftVersion && action === "poison");
+      const variants = legacyRank ? undefined : powerVariants[action];
       if (owner !== undefined && variants && (!upgrade || !Object.hasOwn(variants, upgrade) || current?.upgrades?.includes(upgrade))) {
         return { ok: false, message: "Choisis une spécialisation encore disponible." };
       }
@@ -778,8 +892,10 @@ export class Simulation {
       balls: structuredClone(this.balls), build: this.authenticBuild(), lineage: { ...this.lineage },
       touched: [...this.touched], earned: [...this.earned], legacyActions: [...this.legacyActions], rockDensity: this.rockDensity.slice(), rockRules: 2, terrainRules: 2, laserRules: 2,
       arrivalShot: this.arrivalShot,
-      nuggets: this.nuggets, nuggetsSpent: this.nuggetsSpent, deposits: [...this.deposits], nuggetRules: 2, trials: [...this.trials],
-      draftTicket: this.draftTicket, draftRules: 2, ...(this.legacyPaidDraft ? { legacyPaidDraft: true } : {}), debt: this.debt,
+      nuggets: this.nuggets, nuggetsSpent: this.nuggetsSpent, deposits: [...this.deposits], nuggetRules: NUGGET_LAYOUT, trials: [...this.trials],
+      draftTicket: this.draftTicket, draftRules: this.legacyDraftVersion ?? 4,
+      ...(this.draftCards ? { draftCards: this.draftCards.map(card => ({ ...card })) } : {}), draftDrought: { ...this.draftDrought },
+      ...(this.legacyPaidDraft ? { legacyPaidDraft: true } : {}), debt: this.debt,
       powers: structuredClone(this.powers),
       corrosion: [...this.corrosion].map(([index, work]) => [index, { ...work }]),
       regrowth: [...this.regrowth].map(([index, work]) => [index, { ...work }]),
@@ -838,6 +954,8 @@ export class Simulation {
     this.level = save.level;
     this.surface = this.width >= 512 && this.height >= 512;
     this.target = save.target;
+    this.setGroundProfile();
+    this.sealGround();
     this.destroyed = save.destroyed;
     this.total = save.total;
     this.heart = save.heart ? { ...save.heart } : undefined;
@@ -878,7 +996,10 @@ export class Simulation {
     this.nuggets = save.nuggets ?? 0;
     this.nuggetsSpent = save.nuggetsSpent ?? 0;
     this.draftTicket = save.draftTicket === true;
-    this.legacyPaidDraft = this.draftTicket && (save.draftRules !== 2 || save.legacyPaidDraft === true);
+    this.draftCards = this.draftTicket ? save.draftCards?.map(card => ({ ...card })) : undefined;
+    this.draftDrought = { ...save.draftDrought };
+    this.legacyDraftVersion = this.draftTicket && !this.draftCards ? save.draftRules === 3 ? 3 : 2 : undefined;
+    this.legacyPaidDraft = this.draftTicket && (save.draftRules === undefined || save.legacyPaidDraft === true);
     this.debt = save.debt ?? 0;
     this.trials = [...(save.trials ?? [])];
     this.corrosion = new Map((save.corrosion ?? []).map(([index, work]) => [index, { ...work }]));
@@ -933,6 +1054,16 @@ export class Simulation {
           : Math.max(ball.paidLiveBoost ?? 0, paidLiveBoost),
       };
     });
+    if (this.surface) for (const ball of this.balls) {
+      if (ball.y >= this.groundClearance(ball.x, ball.r)) continue;
+      const x = Math.floor(ball.x);
+      let y = Math.ceil(this.groundClearance(ball.x, ball.r));
+      while (y < this.height && isSolid(this.material[y * this.width + x]!)) y++;
+      ball.x = y < this.height ? x + .5 : this.width / 2;
+      ball.y = y < this.height ? y + .5 : this.height / 2;
+      ball.vy = Math.abs(ball.vy);
+      ball.medium = this.material[Math.floor(ball.y) * this.width + Math.floor(ball.x)]!;
+    }
     if (migratingHeart && this.heartCells.size) {
       for (const ball of this.balls) {
         const index = Math.floor(ball.y) * this.width + Math.floor(ball.x);
@@ -964,7 +1095,7 @@ export class Simulation {
     this.active.fill(0);
     this.stamped.fill(0);
     this.dirty.clear();
-    if (this.surface && !save.surface) this.exposeSurface(1);
+    if (this.surface) this.exposeSurface(SURFACE_HEIGHT + 8);
     for (const id of save.pending) this.wake(id);
     for (const id of migratedSteamChunks) this.wake(id);
     for (let id = 0; id < this.revealed.length; id++) if (this.revealed[id] || this.debugFog) this.dirty.add(id);
@@ -999,6 +1130,7 @@ export class Simulation {
     const index = y * this.width + x;
     const material = this.material[index]! as Material;
     const heart = this.heartCells.has(index);
+    const sealed = this.surface && y === this.ground[x];
     const rockGrade = material === Material.Rock ? this.rockGrade(index) : undefined;
     const coating = material !== Material.Adhesive ? undefined : this.temperature[index]! <= FROZEN_ADHESIVE_HEAT
       ? "frozen" : this.wetAdhesive(index) ? "wet" : undefined;
@@ -1007,10 +1139,12 @@ export class Simulation {
       ...(material === Material.Air ? {} : { temperature: this.temperature[index]! }),
       maxHits: heart ? HEART_HITS : rockGrade !== undefined ? rockGrades[rockGrade]!.hits : material === Material.Air ? 0 : materials[material].hits,
       ...(heart ? { heart: true } : {}),
+      ...(sealed ? { sealed: true } : {}),
       ...(rockGrade === undefined ? {} : { rockGrade }),
       ...(coating === undefined ? {} : { coating }),
       ...(material === Material.Rock && this.deposits.has(index) ? { nugget: true } : {}),
-      available: this.fog[index]! >= 70 && !isSolid(material),
+      available: this.fog[index]! >= 70 && !isSolid(material) &&
+        (!this.surface || y >= this.ground[x]! + 1),
     };
   }
 
@@ -1097,6 +1231,7 @@ export class Simulation {
   }
 
   private write(x: number, y: number, material: Material, heat: number, showTransition = true) {
+    if (this.surface && y === this.ground[x]) return;
     const index = y * this.width + x;
     const previous = this.material[index]!;
     if (this.material[index] === Material.Water && material === Material.Steam &&
@@ -1119,12 +1254,13 @@ export class Simulation {
       }
     }
     let heartRepair = false;
-    if (isSolid(previous) && material === Material.Air && this.heart && !this.heart.extracted &&
+    if (isSolid(previous) && !isSolid(material) && this.heart && !this.heart.extracted &&
         this.regrowth.size < MAX_HEART_REGROWTH && !this.corrosion.has(index)) {
       const reach = this.heartInfluence(x, y);
       if (reach <= 1) {
         heartRepair = true;
-        this.regrowth.set(index, { kind: Material.Rock, heart: true, at: this.tickCount + HEART_REBUILD_MIN_TICKS + Math.floor(reach * 25) });
+        const tide = Math.sin(x * .18 + this.seed % 31) * Math.cos(y * .14);
+        this.regrowth.set(index, { kind: Material.Rock, heart: true, at: this.tickCount + HEART_REBUILD_MIN_TICKS + Math.floor(reach * 16 + (tide + 1) * 2) });
         this.flash(ReactionFlash.Regrowth, x + .5, y + .5, x + .5, y + .5);
       }
     }
@@ -1192,8 +1328,9 @@ export class Simulation {
     const index = this.heart!.index;
     const dx = x - index % this.width;
     const dy = y - Math.floor(index / this.width);
-    const distance = Math.hypot(dx, dy);
-    return distance > HEART_REBUILD_MAX_RADIUS ? Infinity : distance / heartRebuildRadius(Math.atan2(dy, dx), this.seed);
+    const distanceSquared = dx * dx + dy * dy;
+    if (distanceSquared > HEART_REBUILD_MAX_RADIUS ** 2) return Infinity;
+    return Math.sqrt(distanceSquared) / heartRebuildRadius(Math.atan2(dy, dx), this.seed);
   }
 
   private advanceRegrowth() {
@@ -1206,6 +1343,7 @@ export class Simulation {
         continue;
       }
       if (work.at > this.tickCount) continue;
+      if (heartAttempts <= 0 && attempts <= 0) break;
       if (work.heart ? heartAttempts <= 0 : attempts <= 0) continue;
       if (work.heart) heartAttempts--;
       else attempts--;
@@ -1213,11 +1351,11 @@ export class Simulation {
       const y = Math.floor(index / this.width);
       const was = this.material[index]!;
       const suitable = work.kind === Material.Ice ? was === Material.Water && this.temperature[index]! <= 35 : was === Material.Air;
-      const rooted = work.heart
-        ? this.neighbors(index).some(neighbor => isSolid(this.material[neighbor]!) && !this.corrosion.has(neighbor))
-        : this.hasRegrowthRoot(index, work.kind);
-      if (suitable && !this.corrosion.has(index)) {
-        if (!rooted && work.heart && (work.retries ?? 0) < 20) {
+      if (!this.corrosion.has(index)) {
+        const rooted = suitable && (work.heart
+          ? this.neighbors(index).some(neighbor => isSolid(this.material[neighbor]!) && !this.corrosion.has(neighbor))
+          : this.hasRegrowthRoot(index, work.kind));
+        if (!rooted && work.heart && !isSolid(was) && (work.retries ?? 0) < 40) {
           work.retries = (work.retries ?? 0) + 1;
           work.at = this.tickCount + 7;
           continue;
@@ -1243,15 +1381,19 @@ export class Simulation {
     }
   }
 
-  private infect(x: number, y: number, hops = 2) {
+  private infect(x: number, y: number, hops = 2, upgrades: readonly PowerUpgrade[] = []) {
     const index = y * this.width + x;
     const targets = isSolid(this.material[index]!) ? [index] : this.neighbors(index);
-    for (const target of targets) this.scheduleCorrosion(target, hops);
+    const damage = upgrades.includes("scour") ? 2 : 1;
+    const delay = upgrades.includes("tempo") ? 6 : 12;
+    const spread = Math.max(0, Math.min(4, hops + (upgrades.includes("seep") ? 2 : 0) - (damage - 1)));
+    for (const target of targets) this.scheduleCorrosion(target, spread, damage, delay, index);
   }
 
-  private scheduleCorrosion(index: number, hops: number) {
+  private scheduleCorrosion(index: number, hops: number, damage = 1, delay = 12, from = index) {
     if (this.corrosion.size >= MAX_CORROSION || this.corrosion.has(index) || !isSolid(this.material[index]!)) return;
-    this.corrosion.set(index, { at: this.tickCount + 12, hops });
+    if (this.surface && Math.floor(index / this.width) === this.ground[index % this.width]) return;
+    this.corrosion.set(index, { at: this.tickCount + delay, hops, damage, delay, from });
   }
 
   private advanceCorrosion() {
@@ -1263,10 +1405,13 @@ export class Simulation {
       if (!isSolid(this.material[index]!)) continue;
       const x = index % this.width;
       const y = Math.floor(index / this.width);
-      this.chip(x, y, 0, 1, false);
+      this.chip(x, y, 0, work.damage ?? 1, false);
       this.regrowth.delete(index);
-      this.flash(ReactionFlash.Poison, x + .5, y + .5, x + .5, y + .5);
-      if (work.hops) for (const neighbor of this.neighbors(index)) this.scheduleCorrosion(neighbor, work.hops - 1);
+      const source = work.from ?? index;
+      this.flash(ReactionFlash.Poison, source % this.width + .5, Math.floor(source / this.width) + .5, x + .5, y + .5);
+      if (work.hops) for (const neighbor of this.neighbors(index)) {
+        if (neighbor !== source) this.scheduleCorrosion(neighbor, work.hops - 1, work.damage, work.delay, index);
+      }
       remaining--;
     }
   }
@@ -1274,6 +1419,7 @@ export class Simulation {
   private zap(ball: Ball, x: number, y: number, medium: Material, rank: number) {
     const targets = new Set<number>();
     const profile = arcProfile(rank, ball.arcUpgrades);
+    if (medium === Material.Water && ball.arcUpgrades?.includes("relay")) profile.targets += 2;
     let freezeAt: number | undefined;
     if (medium === Material.Water) {
       for (const index of this.connectedFluid(x, y, Material.Water, WATER_SHOCK_CELLS + (profile.range - WATER_SHOCK_RANGE) * 7, profile.range)) {
@@ -1303,7 +1449,7 @@ export class Simulation {
       const ty = Math.floor(index / this.width);
       const power = order === 0 ? profile.primaryDamage : 1;
       this.chip(tx, ty, 0, power, false);
-      this.flash(power > 1 ? ReactionFlash.ArcSurge : ReactionFlash.Arc, ball.x, ball.y, tx + .5, ty + .5);
+      this.flash(power === 4 ? ReactionFlash.ArcSurge : ReactionFlash.Arc, ball.x, ball.y, tx + .5, ty + .5);
     }
     const first = nearby[0];
     if (first !== undefined && (ball.poisonUntil ?? 0) > this.tickCount) {
@@ -1321,16 +1467,54 @@ export class Simulation {
     }
   }
 
+  private pullFluids(ball: Ball, cx: number, cy: number) {
+    const upgrades = ball.vortexUpgrades ?? [];
+    const radius = upgrades.includes("range") ? 6 : 4;
+    let water = upgrades.includes("tide") ? 5 : 2;
+    let steam = upgrades.includes("eddy") ? 6 : 3;
+    const phase = this.phase % 65535 + 1;
+    for (let y = Math.max(0, cy - radius); y <= Math.min(this.height - 1, cy + radius); y++) {
+      for (let x = Math.max(0, cx - radius); x <= Math.min(this.width - 1, cx + radius); x++) {
+        if (!water && !steam) break;
+        const dx = cx - x;
+        const dy = cy - y;
+        const distance = dx * dx + dy * dy;
+        if (distance <= 1 || distance > radius * radius) continue;
+        const source = y * this.width + x;
+        const material = this.material[source];
+        if (!(material === Material.Water ? water : material === Material.Steam ? steam : 0) || this.stamped[source] === phase) continue;
+        const horizontal = Math.abs(dx) >= Math.abs(dy);
+        const tx = x + (horizontal ? Math.sign(dx) : 0);
+        const ty = y + (horizontal ? 0 : Math.sign(dy));
+        const target = ty * this.width + tx;
+        if (this.material[target] !== Material.Air || this.stamped[target] === phase) continue;
+        this.material[target] = material!;
+        this.temperature[target] = this.temperature[source]!;
+        this.material[source] = Material.Air;
+        this.temperature[source] = 30;
+        this.stamped[target] = this.stamped[source] = phase;
+        this.disturb(x, y);
+        this.disturb(tx, ty);
+        if (material === Material.Water) water--;
+        else steam--;
+      }
+    }
+    this.flash(ReactionFlash.Vortex, ball.x, ball.y, ball.x + radius, ball.y);
+  }
+
   private traceLaser(ball: Ball, rank: number, damage: boolean) {
     const speed = Math.hypot(ball.vx, ball.vy);
     if (speed === 0) return;
-    const dx = ball.vx / speed;
-    const dy = ball.vy / speed;
     const charged = (ball.arcUntil ?? 0) > this.tickCount;
     const upgrades = ball.laserUpgrades ?? [];
+    const orbit = upgrades.includes("orbit");
+    const focus = upgrades.includes("focus");
+    const direction = orbit ? turn(ball.launchX, ball.launchY, (this.tickCount - (ball.laserPhaseStart ?? 0)) * .095)
+      : { vx: ball.vx / speed, vy: ball.vy / speed };
+    const { vx: dx, vy: dy } = direction;
     const power = upgrades.includes("force") ? 2 : 1;
-    const limit = 2 + rank + (charged ? 2 : 0) + (power - 1) * 2;
-    const reach = 9 + rank * 4 + (charged ? 4 : 0) + (upgrades.includes("range") ? 6 : 0);
+    const limit = focus ? 1 : 2 + rank + (charged ? 2 : 0) + (power - 1) * 2;
+    const reach = 9 + rank * 4 + (charged ? 4 : 0) + (upgrades.includes("range") ? 6 : 0) + (focus ? 8 : 0) - (orbit ? 4 : 0);
     const ray = this.traceLaserRay(ball.x, ball.y, dx, dy, reach, limit, damage ? power : 0, "split");
     const beamX = ball.x + dx * ray.distance;
     const beamY = ball.y + dy * ray.distance;
@@ -1421,7 +1605,7 @@ export class Simulation {
       if (material === Material.Water || isSolid(material)) last = Math.min(reach, crossX, crossY);
       if (!isSolid(material)) continue;
       if (this.heartCells.has(index)) {
-        if (power) this.damageHeart(1, true);
+        if (power) this.damageHeart(1);
         return { distance: Math.min(last, distance + .35), hits: hits + 1, face: 0 };
       }
       if (material === Material.Adhesive && !this.corrosion.has(index)) {
@@ -1470,11 +1654,12 @@ export class Simulation {
 
   private waterShock(ball: Ball, x: number, y: number) {
     const edges = new Set<number>();
-    for (const index of this.connectedFluid(x, y, Material.Water, WATER_SHOCK_CELLS, WATER_SHOCK_RANGE)) {
+    const extended = ball.shockUpgrades?.includes("ripple");
+    for (const index of this.connectedFluid(x, y, Material.Water, WATER_SHOCK_CELLS + (extended ? 16 : 0), WATER_SHOCK_RANGE + (extended ? 2 : 0))) {
       for (const edge of this.neighbors(index)) if (isSolid(this.material[edge]!)) edges.add(edge);
     }
-    for (const edge of [...edges].slice(0, 8)) this.chip(edge % this.width, Math.floor(edge / this.width), 0, 1, false);
-    if (this.preview) {
+    for (const edge of [...edges].slice(0, extended ? 12 : 8)) this.chip(edge % this.width, Math.floor(edge / this.width), 0, 1, false);
+    if (edges.size) {
       let nearest = Infinity;
       let farthest = 0;
       for (const edge of edges) {
@@ -1571,6 +1756,7 @@ export class Simulation {
     const h = this.height;
     const heat = this.temperature;
     const types = this.material;
+    let ventSlots = 16;
     for (let n = 0; n < count; n++) {
       const id = this.pending[this.pendingHead++]!;
       this.active[id] = 0;
@@ -1581,10 +1767,22 @@ export class Simulation {
           const x = left + (this.phase & 1 ? k : TILE - k - 1);
           const idx = y * w + x;
           const m = types[idx]! as Material;
-          if (m === Material.Air) continue;
+          if (m === Material.Air || this.surface && y === this.ground[x]) continue;
           if (m === Material.Steam && y === 0 && this.surface) {
             this.write(x, y, Material.Air, 30, false);
             continue;
+          }
+          if (m === Material.Steam && this.surface && y === this.ground[x]! + 1) {
+            const outlet = (y - 2) * w + x;
+            if (ventSlots > 0 && this.tickCount >= this.ventReady[x]! && types[outlet] === Material.Air) {
+              ventSlots--;
+              this.ventReady[x] = this.tickCount + SURFACE_VENT_INTERVAL;
+              this.write(x, y - 2, Material.Steam, heat[idx]!, false);
+              this.stamped[outlet] = this.phase;
+              this.write(x, y, Material.Air, 30, false);
+              continue;
+            }
+            this.wake(id);
           }
           const fluid = !isSolid(m);
           if (this.stamped[idx] === this.phase) {
@@ -1656,6 +1854,7 @@ export class Simulation {
             this.wake(id);
             continue;
           }
+          if (this.surface && (y > this.ground[x]!) !== (ty > this.ground[tx]!)) continue;
           const next = ty * w + tx;
           const displaced = types[next]!;
           const displacedHeat = heat[next]!;
@@ -1747,39 +1946,35 @@ export class Simulation {
     }
   }
 
-  private chip(x: number, y: number, radius: number, power: number, perforate: boolean) {
+  private chip(x: number, y: number, radius: number, power: number, perforate: boolean, centerPower = power) {
     const rr = radius * radius;
-    let struckHeart = false;
+    let heartDamage = 0;
     for (let iy = Math.max(0, y - radius); iy <= Math.min(y + radius, this.height - 1); iy++) {
       for (let ix = Math.max(0, x - radius); ix <= Math.min(x + radius, this.width - 1); ix++) {
         const dx = ix - x;
         const dy = iy - y;
         const index = iy * this.width + ix;
         const material = this.material[index]!;
-        if (dx * dx + dy * dy > rr || !isSolid(material)) continue;
+        if (dx * dx + dy * dy > rr || !isSolid(material) || this.surface && iy === this.ground[ix]) continue;
+        const damage = dx === 0 && dy === 0 ? centerPower : power;
         if (this.heartCells.has(index)) {
-          struckHeart = true;
+          heartDamage = Math.max(heartDamage, damage);
           continue;
         }
         const brittle = material === Material.Adhesive && this.temperature[index]! <= FROZEN_ADHESIVE_HEAT;
-        if (this.integrity[index]! <= power || (material === Material.Adhesive && (perforate || brittle && power >= 3))) this.write(ix, iy, Material.Air, 30);
+        if (this.integrity[index]! <= damage || (material === Material.Adhesive && (dx === 0 && dy === 0 && perforate || brittle && damage >= 3))) this.write(ix, iy, Material.Air, 30);
         else {
-          this.integrity[index] = this.integrity[index]! - power;
+          this.integrity[index] = this.integrity[index]! - damage;
           const id = this.chunk(ix, iy);
           if (this.revealed[id] || this.debugFog) this.dirty.add(id);
         }
       }
     }
-    if (struckHeart) this.damageHeart(power);
+    if (heartDamage) this.damageHeart(heartDamage);
   }
 
-  private damageHeart(power: number, laser = false) {
+  private damageHeart(power: number) {
     const heart = this.heart!;
-    if (laser) {
-      if (this.tickCount < (heart.laserReadyAt ?? 0)) return;
-      heart.laserReadyAt = this.tickCount + 12;
-    }
-    heart.lastHit = this.tickCount;
     const left = this.integrity[heart.index]! - power;
     if (left > 0) {
       this.integrity[heart.index] = left;
@@ -1828,8 +2023,15 @@ export class Simulation {
     switch (action) {
       case "ignite": ball.elements = ball.elements & ~BallEffect.Frost | BallEffect.Fire; ball.heat = 238; break;
       case "freeze": ball.elements = ball.elements & ~BallEffect.Fire | BallEffect.Frost; ball.heat = 5; break;
-      case "shock": ball.shock = true; ball.shockRank = rank; break;
-      case "ricochet": ball.ricochet = FULL_BOUNCES + (rank - 1) * 2; break;
+      case "shock":
+        ball.shock = true;
+        ball.shockRank = rank;
+        if (upgrades) ball.shockUpgrades = upgrades;
+        break;
+      case "ricochet":
+        ball.ricochet = FULL_BOUNCES + (rank - 1) * 2 + (upgrades?.includes("reserve") ? 3 : 0);
+        if (upgrades) ball.ricochetUpgrades = upgrades;
+        break;
       case "accelerate": {
         const speed = Math.hypot(ball.vx, ball.vy);
         const cap = Math.min(MAX_SPEED, launchSpeed(this.lineage.speed) * ACCELERATION_LIMIT);
@@ -1842,20 +2044,31 @@ export class Simulation {
       case "magnet": ball.magnet = MAGNET_TICKS; break;
       case "pierce": ball.pierce = ADHESIVE_PIERCE_BASE; break;
       case "gravity": ball.gravity = true; break;
-      case "poison": ball.poisonUntil = this.tickCount + 95; ball.poisonRank = rank; this.infect(x, y, rank); break;
+      case "poison":
+        if (upgrades) ball.poisonUpgrades = upgrades;
+        ball.poisonUntil = this.tickCount + (upgrades?.includes("reservoir") ? 190 : 95);
+        ball.poisonRank = rank;
+        this.infect(x, y, rank, upgrades);
+        break;
       case "arc":
-        ball.arcUntil = this.tickCount + 120;
+        ball.arcUntil = this.tickCount + (upgrades?.includes("duration") ? 240 : 120);
         ball.arcRank = rank;
         if (upgrades) ball.arcUpgrades = upgrades;
         ball.arcNext ??= this.tickCount;
         break;
       case "laser":
         ball.laserRank = rank;
+        if (upgrades?.includes("orbit") && !ball.laserUpgrades?.includes("orbit")) ball.laserPhaseStart = this.tickCount;
         if (upgrades) ball.laserUpgrades = upgrades;
         if (!ball.laserActive) {
           ball.laserActive = true;
           this.updateLaser(ball);
         }
+        break;
+      case "vortex":
+        ball.vortexUntil = this.tickCount + 65;
+        if (upgrades) ball.vortexUpgrades = upgrades;
+        ball.vortexNext ??= this.tickCount;
         break;
     }
   }
@@ -1923,6 +2136,7 @@ export class Simulation {
     const cost = this.launchPrice();
     if (!Number.isFinite(length) || length < MIN_DRAG || !this.inspect(x, y).available || this.currency < cost ||
       this.tickCount < this.nextShot || this.destroyed >= this.target || this.balls.length >= MAX_BALLS) return false;
+    if (this.surface && y <= SURFACE_HEIGHT + 8 && y < this.groundClearance(x, launchRadius(this.lineage.diameter))) return false;
     const velocity = launchSpeed(this.lineage.speed) / length;
     this.spawn(x, y, dx * velocity, dy * velocity);
     this.currency -= cost;
@@ -1983,8 +2197,14 @@ export class Simulation {
     this.recordImpact(ball.x - nx * ball.r, ball.y - ny * ball.r, material);
     const normal = ball.vx * nx + ball.vy * ny;
     const elastic = material === Material.Elastic;
-    const bounce = elastic ? ELASTIC_RESTITUTION : ball.ricochet > 0 ? 1 : material === Material.Ice ? ICE_RESTITUTION : ROCK_RESTITUTION;
-    if (ball.ricochet > 0 && !elastic && normal < 0) ball.ricochet--;
+    const spring = elastic && ball.ricochet > 0 && ball.ricochetUpgrades?.includes("spring");
+    const bounce = elastic ? ELASTIC_RESTITUTION + (spring ? .08 : 0) : ball.ricochet > 0 ? 1 : material === Material.Ice ? ICE_RESTITUTION : ROCK_RESTITUTION;
+    if (ball.ricochet > 0 && normal < 0 && (!elastic || spring)) {
+      const glance = !elastic && ball.ricochetUpgrades?.includes("glance") && this.tickCount >= (ball.glanceReadyAt ?? 0) &&
+        -normal < .38 * Math.hypot(ball.vx, ball.vy);
+      if (glance) ball.glanceReadyAt = this.tickCount + 12;
+      else ball.ricochet--;
+    }
     const impulse = Math.max(0, -normal) * (1 + bounce);
     ball.vx += impulse * nx;
     ball.vy += impulse * ny;
@@ -2027,6 +2247,7 @@ export class Simulation {
     const begin = performance.now();
     this.tickCount++;
     this.pulseSlots = 120;
+    this.vortexSlots = 18;
     this.magnetism();
     const w = this.width;
     const h = this.height;
@@ -2063,6 +2284,11 @@ export class Simulation {
       if (this.pulseSlots && arcRank && (ball.arcNext ?? 0) <= this.tickCount) {
         this.pulseSlots--;
         ball.arcNext = this.tickCount + this.zap(ball, bx, by, here, arcRank);
+      }
+      if (this.vortexSlots && (ball.vortexUntil ?? 0) > this.tickCount && (ball.vortexNext ?? 0) <= this.tickCount) {
+        this.vortexSlots--;
+        this.pullFluids(ball, bx, by);
+        ball.vortexNext = this.tickCount + 10;
       }
       if (airborne && by >= 4 && ball.gasEscape === undefined && (ball.liftLockedUntil ?? 0) <= this.tickCount &&
           !isSolid(this.material[(by - 2) * w + bx]!)) {
@@ -2107,6 +2333,14 @@ export class Simulation {
       for (let i = 0; i < steps; i++) {
         const nx = Math.min(w - 0.01, Math.max(0, ball.x + ball.vx * mobility / steps));
         const ny = Math.min(h - 0.01, Math.max(0, ball.y + ball.vy * mobility / steps));
+        if (this.surface && ny - ball.r < SURFACE_HEIGHT + 6 && ny < this.groundClearance(nx, ball.r)) {
+          const clearance = this.groundClearance(ball.x, ball.r);
+          if (ny < clearance) {
+            ball.y = Math.max(ball.y, clearance);
+            ball.vy = Math.abs(ball.vy);
+          } else ball.vx = -ball.vx;
+          break;
+        }
         const px = Math.min(w - 1, Math.max(0, (nx + reachX) | 0));
         const py = Math.min(h - 1, Math.max(0, (ny + reachY) | 0));
         const mat = this.material[py * w + px]! as Terrain | Material.Air;
@@ -2167,11 +2401,6 @@ export class Simulation {
     this.matterStep(zoneBudget);
     this.advanceCorrosion();
     this.advanceRegrowth();
-    const heart = this.heart;
-    if (heart && !heart.extracted && this.tickCount % 10 === 0 && this.tickCount >= (heart.lastHit ?? 0) + 180) {
-      const hits = this.integrity[heart.index]!;
-      if (hits < HEART_HITS) this.integrity[heart.index] = hits + 1;
-    }
     const elapsed = performance.now() - begin;
     this.tickMs += (elapsed - this.tickMs) * 0.1;
   }
@@ -2184,16 +2413,23 @@ export class Simulation {
     const area = this.hasAreaDamage(ball);
     if (!face && !area && !pierce) return;
     const shockRank = ball.shockRank ?? 1;
-    const radius = area ? Math.round(2 + INITIAL_RADIUS * 1.25 + speed * 0.12 + this.lineage.power * 1.8) + (ball.shock ? 2 + Math.max(1, shockRank) : 0) : 0;
+    const ring = ball.shockUpgrades?.includes("ring") ? 1 : 0;
+    const breaker = ball.shockUpgrades?.includes("breaker");
+    const radius = Math.max(impactRadius(this.lineage.power), ball.shock ? 1 + shockRank + ring - (breaker ? 1 : 0) : 0);
     const target = this.material[y * this.width + x];
     const tear = target === Material.Adhesive ? Math.min(4, Math.floor(speed / .62)) : 0;
     const absorbed = target === Material.Elastic && ball.shock;
-    this.chip(x, y, absorbed ? 0 : radius, 1 + tear + Math.floor(this.lineage.power / 3) + (ball.shock ? absorbed ? 4 : 2 : 0), pierce);
+    const frozen = target === Material.Adhesive && this.temperature[y * this.width + x]! <= FROZEN_ADHESIVE_HEAT;
+    const direct = 1 + tear + Math.floor(this.lineage.power / 4) + (ball.shock ? (absorbed ? 3 : 1) + Number(frozen) + (breaker ? 2 : 0) : 0);
+    this.chip(x, y, absorbed ? 0 : radius, 1, pierce, direct);
     if ((ball.poisonUntil ?? 0) > this.tickCount) {
       this.regrowth.delete(y * this.width + x);
-      this.infect(x, y, ball.poisonRank ?? 2);
+      this.infect(x, y, ball.poisonRank ?? 2, ball.poisonUpgrades);
     }
-    if (ball.shock) this.recordImpact(x + .5, y + .5, SHOCK_IMPACT);
+    if (ball.shock) {
+      this.recordImpact(x + .5, y + .5, SHOCK_IMPACT);
+      this.flash(ReactionFlash.Blast, x + .5, y + .5, x + .5 + (absorbed ? .85 : radius), y + .5);
+    }
     ball.shock = false;
   }
 
@@ -2219,6 +2455,7 @@ export class Simulation {
       nuggets: this.nuggets, nuggetOffers: this.nuggetOffers(), powers: structuredClone(this.powers),
       draft: this.draftGate(), debt: this.debt,
       ...(passiveOffer === undefined ? {} : { passiveOffer }),
+      ...(this.draftCards ? { draftCards: this.draftCards.map(card => ({ ...card })) } : {}),
       trialShot: this.availableTrial() !== -1,
     };
   }

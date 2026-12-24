@@ -1,6 +1,6 @@
 import { Renderer } from "./renderer.js";
 import { Simulation } from "./simulation.js";
-import { paintArc, paintLaser } from "./power-effects.js";
+import { appendVortexLens, paintArc, paintLaser, paintPoison, paintShockWave, paintVortex } from "./power-effects.js";
 import { BALL_FRAME_STRIDE, BEAM_FRAME_STRIDE, Material as M, ReactionFlash, TILE, isSolid } from "./rules.js";
 import type { Action, PowerUpgrade } from "./rules.js";
 import type { BallState } from "./reaction-index.js";
@@ -84,10 +84,15 @@ function createScene(recipe: Recipe) {
     return { scene };
   }
   if (recipe.kind === "action" && recipe.action === "ricochet") {
-    scene.paintSample(18, 24, 27, 2, M.Rock, { heat: 30, grade: 2 });
-    scene.paintSample(18, 40, 27, 2, M.Rock, { heat: 30, grade: 2 });
-    scene.addSampleBall(22, 32, .34, -.93, ["ricochet"]);
-    scene.addSampleBall(26, 34, .34, -.93, []);
+    const upper = recipe.upgrade === "reserve" || recipe.upgrade === "glance" ? 28 : 24;
+    const lower = upper === 28 ? 35 : 40;
+    const material = recipe.upgrade === "spring" ? M.Elastic : M.Rock;
+    scene.paintSample(18, upper, 27, 2, material, { heat: 30, grade: 2 });
+    scene.paintSample(18, lower, 27, 2, material, { heat: 30, grade: 2 });
+    const vx = recipe.upgrade === "glance" ? .66 : .17;
+    const vy = recipe.upgrade === "glance" ? -.22 : -.93;
+    scene.addSampleBall(22, 32, vx, vy, ["ricochet"], undefined, recipe.upgrade);
+    scene.addSampleBall(26, 33, vx, vy, recipe.upgrade ? ["ricochet"] : []);
     return { scene };
   }
   if (recipe.kind === "action" && recipe.action === "accelerate") {
@@ -108,6 +113,14 @@ function createScene(recipe: Recipe) {
   if (state === "laser" && upgrade) {
     if (upgrade === "range") paint(38, 27, 4, 12, M.Rock);
     if (upgrade === "force") scene.paintSample(33, 27, 6, 12, M.Rock, { grade: 1, heat: 30 });
+    if (upgrade === "focus") scene.paintSample(41, 28, 4, 9, M.Rock, { grade: 2, heat: 30 });
+    if (upgrade === "orbit") {
+      scene.paintSample(39, 25, 2, 15, M.Rock, { grade: 2, heat: 30 });
+      scene.paintSample(25, 40, 16, 2, M.Rock, { grade: 2, heat: 30 });
+      scene.paintSample(25, 24, 16, 2, M.Rock, { grade: 2, heat: 30 });
+      scene.addSampleBall(32.5, 32.5, .12, 0, ["laser"], undefined, upgrade);
+      return { scene };
+    }
     if (upgrade === "fan") {
       paint(41, 30, 2, 6, M.Rock);
       paint(24, 23, 6, 2, M.Rock);
@@ -118,8 +131,20 @@ function createScene(recipe: Recipe) {
     scene.addSampleBall(23.5, 32.5, .52, 0, ["laser"], undefined, upgrade);
     return { scene };
   }
-  const previewMaterial: Partial<Record<Action, M>> = { ignite: M.Water, freeze: M.Lava, pierce: M.Adhesive };
+  const previewMaterial: Partial<Record<Action, M>> = {
+    ignite: M.Water, freeze: M.Lava, pierce: M.Adhesive,
+    ...(upgrade === "relay" ? { arc: M.Water } : {}),
+    ...(upgrade === "ripple" ? { shock: M.Water } : {}),
+  };
   const target = recipe.kind === "ball" ? recipe.material : previewMaterial[recipe.action] ?? M.Rock;
+  if (state === "vortex" && (recipe.kind === "action" || target === M.Water || target === M.Steam)) {
+    paint(22, 38, 22, 2, M.Rock);
+    paint(22, 26, 22, 2, M.Rock);
+    if (recipe.kind === "action" || target === M.Water) paint(27, 35, 10, 3, M.Water);
+    if (recipe.kind === "action" || target === M.Steam) paint(29, 28, 9, 2, M.Steam);
+    scene.addSampleBall(30.5, 32.5, .11, 0, ["vortex"], undefined, upgrade);
+    return { scene };
+  }
   if (state === "laser" && target === M.Ice) {
     scene.paintSample(20, 32, 2, 9, M.Rock, { grade: 2, heat: 30 });
     paint(30, 26, 3, 17, M.Ice);
@@ -133,7 +158,7 @@ function createScene(recipe: Recipe) {
     paint(42, 38, 2, 6, M.Rock);
     paint(22, 43, 22, 2, M.Rock);
     paint(24, 39, 18, 4, M.Water);
-    scene.addSampleBall(29.5, 35.5, .37, .64, ["shock"]);
+    scene.addSampleBall(29.5, 35.5, .37, .64, ["shock"], undefined, upgrade);
     return { scene };
   }
   if (state === "laser" && target === M.Water) {
@@ -146,7 +171,7 @@ function createScene(recipe: Recipe) {
   if (state === "arc" && (target === M.Water || isSolid(target))) {
     const water = target === M.Water;
     const height = water ? 39 : 32;
-    const distance = upgrade === "range" ? 6 : 4;
+    const distance = upgrade === "range" ? (water ? 6 : 14) : upgrade === "relay" ? 4 : 5;
     scene.paintSample(22, height - distance, 22, 2, water ? M.Rock : target, { heat: 30, grade: 1 });
     scene.paintSample(22, height + distance - 1, 22, 2, water ? M.Rock : target, { heat: 30, grade: 1 });
     if (water) paint(24, height - 2, 20, 5, M.Water);
@@ -198,7 +223,7 @@ function createScene(recipe: Recipe) {
     scene.setDevMaterials(true);
     scene.setBuild({ [target]: ["split"] });
   }
-  scene.addSampleBall(x, y, .72, vy, setup, state === "split" ? .33 : undefined);
+  scene.addSampleBall(x, y, .72, vy, setup, state === "split" ? .33 : undefined, upgrade);
   return { scene };
 }
 
@@ -245,10 +270,11 @@ export class SamplePreview {
   get crop() {
     if (this.recipe.kind === "matter") return { width: 46, height: 34, y: 32 };
     if (this.recipe.kind === "action") {
-      const y = this.recipe.action === "ignite" || this.recipe.action === "freeze" ? 39 : 32;
+      const y = this.recipe.action === "ignite" || this.recipe.action === "freeze" || this.recipe.upgrade === "relay" ? 39 : 32;
+      if (this.recipe.action === "arc" && this.recipe.upgrade === "range") return { width: 36, height: 34, y };
       return { width: 26, height: 24, y };
     }
-    return { width: 30, height: 24, y: isLiquid(this.recipe.material) ? 39 : 32 };
+    return { width: 30, height: 24, y: isLiquid(this.recipe.material) && this.recipe.state !== "vortex" ? 39 : 32 };
   }
 
   frame(steps: number) {
@@ -287,16 +313,23 @@ export class SamplePreview {
       if (kind === ReactionFlash.Melt && this.recipe.kind === "ball" &&
           this.recipe.state === "laser" && this.recipe.material === M.Ice) continue;
       this.flashes.push({ kind, x: frame.reactions[i + 1]!, y: frame.reactions[i + 2]!,
-        ex: frame.reactions[i + 3]!, ey: frame.reactions[i + 4]!, until: this.tick + (kind === ReactionFlash.WaterShock ? 16 : 5) });
+        ex: frame.reactions[i + 3]!, ey: frame.reactions[i + 4]!, until: this.tick + sampleFlashDuration(kind) });
     }
-    const flashes = this.flashes.map(flash => flash.kind === ReactionFlash.WaterShock
-      ? { ...flash, progress: 1 - (flash.until - this.tick) / 16 } : flash);
+    const flashes: SampleFlash[] = this.flashes.map(flash => ({
+      ...flash, progress: 1 - (flash.until - this.tick) / sampleFlashDuration(flash.kind),
+    }));
     for (let i = 0; i < frame.beams.length; i += BEAM_FRAME_STRIDE) {
       flashes.push({ kind: ReactionFlash.Laser, x: frame.beams[i]!, y: frame.beams[i + 1]!,
         ex: frame.beams[i + 2]!, ey: frame.beams[i + 3]!, strength: frame.beams[i + 4]!, until: this.tick });
     }
     return { tiles: this.tiles, balls: frame.balls, flashes, trail: this.trail };
   }
+}
+
+function sampleFlashDuration(kind: ReactionFlash) {
+  if (kind === ReactionFlash.WaterShock || kind === ReactionFlash.Blast) return 16;
+  if (kind === ReactionFlash.Arc || kind === ReactionFlash.ArcSurge || kind === ReactionFlash.Poison || kind === ReactionFlash.Vortex) return 12;
+  return 5;
 }
 
 export function paintSampleFlashes(ctx: CanvasRenderingContext2D, frame: SampleFrame, left: number, top: number, width: number, square = false) {
@@ -326,22 +359,24 @@ export function paintSampleFlashes(ctx: CanvasRenderingContext2D, frame: SampleF
     const y = centerY + (flash.y - frame.centerY) * scale;
     const ex = centerX + (flash.ex - TILE / 2) * scale;
     const ey = centerY + (flash.ey - frame.centerY) * scale;
-    if (flash.kind === ReactionFlash.WaterShock) {
-      const age = flash.progress ?? 0;
-      const radius = scale * (.5 + age * Math.min(9, flash.ey));
-      ctx.globalAlpha = 1 - age;
-      ctx.strokeStyle = "#97f7ff";
-      ctx.lineWidth = Math.max(1.1, scale * .22);
-      ctx.beginPath();
-      ctx.ellipse(x, y, radius, radius * .53, 0, 0, Math.PI * 2);
-      ctx.stroke();
+    if (flash.kind === ReactionFlash.WaterShock || flash.kind === ReactionFlash.Blast) {
+      ctx.globalAlpha = 1;
+      const water = flash.kind === ReactionFlash.WaterShock;
+      paintShockWave(ctx, x, y, (water ? flash.ey : flash.ex - flash.x) * scale, flash.progress ?? 0, water);
       ctx.globalAlpha = .68;
       continue;
     }
-    if (flash.kind === ReactionFlash.Arc || flash.kind === ReactionFlash.Laser) {
+    if (flash.kind === ReactionFlash.Arc || flash.kind === ReactionFlash.ArcSurge || flash.kind === ReactionFlash.Laser) {
       ctx.globalAlpha = 1;
-      if (flash.kind === ReactionFlash.Arc) paintArc(ctx, x, y, ex, ey, scale);
-      else paintLaser(ctx, x, y, ex, ey, scale, flash.strength);
+      if (flash.kind === ReactionFlash.Laser) paintLaser(ctx, x, y, ex, ey, scale, flash.strength);
+      else paintArc(ctx, x, y, ex, ey, scale, flash.progress, flash.kind === ReactionFlash.ArcSurge);
+      ctx.globalAlpha = .68;
+      continue;
+    }
+    if (flash.kind === ReactionFlash.Poison || flash.kind === ReactionFlash.Vortex) {
+      ctx.globalAlpha = 1;
+      if (flash.kind === ReactionFlash.Poison) paintPoison(ctx, x, y, ex, ey, scale, flash.progress ?? 0);
+      else paintVortex(ctx, x, y, Math.abs(ex - x), flash.progress ?? 0);
       ctx.globalAlpha = .68;
       continue;
     }
@@ -358,6 +393,15 @@ export function paintSampleFlashes(ctx: CanvasRenderingContext2D, frame: SampleF
   ctx.restore();
 }
 
+function sampleLenses(lenses: number[], flashes: readonly SampleFlash[], x = 0, y = 0) {
+  for (let i = flashes.length - 1; i >= 0; i--) {
+    const flash = flashes[i]!;
+    if (flash.kind === ReactionFlash.Vortex) {
+      appendVortexLens(lenses, flash.x + x, flash.y + y, flash.ex - flash.x, flash.progress ?? 0);
+    }
+  }
+}
+
 export function drawSampleGallery(samples: readonly SamplePreview[], time: number, steps: number, format: Format = "matrix") {
   if (!samples.length) return;
   const { canvas, renderer } = viewAtlas(format);
@@ -370,7 +414,9 @@ export function drawSampleGallery(samples: readonly SamplePreview[], time: numbe
     const pixels = { width: width * scale, height: height * scale };
     const frame = sample.frame(steps);
     renderer.update(new Uint16Array(2), frame.tiles, frame.balls);
-    renderer.render({ x: TILE / 2, y, zoom: scale }, time, pixels);
+    const lenses: number[] = [];
+    sampleLenses(lenses, frame.flashes);
+    renderer.render({ x: TILE / 2, y, zoom: scale }, time, pixels, lenses);
     sample.present({ source: canvas, x: 0, y: 0, ...pixels, time, scale, centerY: y, flashes: frame.flashes, trail: frame.trail });
     return;
   }
@@ -379,6 +425,7 @@ export function drawSampleGallery(samples: readonly SamplePreview[], time: numbe
   const tiles = new Uint8Array(samples.length * TILE * TILE * 2);
   const coords = new Uint16Array(samples.length * 2);
   const balls: number[] = [];
+  const lenses: number[] = [];
   const effects: (readonly SampleFlash[])[] = [];
   const trails: (readonly { x: number; y: number }[])[] = [];
   samples.forEach((sample, index) => {
@@ -386,6 +433,7 @@ export function drawSampleGallery(samples: readonly SamplePreview[], time: numbe
     const y = Math.floor(index / columns) * TILE;
     const frame = sample.frame(steps);
     effects.push(frame.flashes);
+    sampleLenses(lenses, frame.flashes, x, y);
     trails.push(frame.trail);
     coords.set([x, y], index * 2);
     tiles.set(frame.tiles, index * TILE * TILE * 2);
@@ -396,7 +444,7 @@ export function drawSampleGallery(samples: readonly SamplePreview[], time: numbe
   const width = Math.min(samples.length, columns) * sampleSize;
   const height = Math.ceil(samples.length / columns) * sampleSize;
   renderer.update(coords, tiles, Float32Array.from(balls));
-  renderer.render({ x: width / (2 * scale), y: height / (2 * scale), zoom: scale }, time, { width, height });
+  renderer.render({ x: width / (2 * scale), y: height / (2 * scale), zoom: scale }, time, { width, height }, lenses);
   samples.forEach((sample, index) => {
     const { crop } = sample;
     const width = crop.width * scale;

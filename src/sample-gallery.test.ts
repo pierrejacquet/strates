@@ -20,6 +20,17 @@ function lowest(tiles: Uint8Array, material: Material) {
 }
 
 describe("aperçus de Strates", () => {
+  it("montre le gain de portée et la décharge de Surtension", () => {
+    const base = new SamplePreview(surface(), { kind: "action", action: "arc" });
+    const range = new SamplePreview(surface(), { kind: "action", action: "arc", upgrade: "range" });
+    const surge = new SamplePreview(surface(), { kind: "action", action: "arc", upgrade: "force" });
+    const distance = (sample: SamplePreview) => Math.max(0, ...sample.frame(3).flashes.map(flash =>
+      Math.hypot(flash.ex - flash.x, flash.ey - flash.y)));
+    expect(distance(base)).toBeGreaterThan(0);
+    expect(distance(range)).toBeGreaterThan(distance(base) + 5);
+    expect(surge.frame(3).flashes.some(flash => flash.kind === ReactionFlash.ArcSurge)).toBe(true);
+  });
+
   it("montre le déplacement réel de l’eau jusqu’au fond", () => {
     const sample = new SamplePreview(surface(), { kind: "matter", left: Material.Air, right: Material.Water });
     expect(lowest(sample.frame(0).tiles, Material.Water)).toBeLessThan(23);

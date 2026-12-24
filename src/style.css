@@ -653,6 +653,11 @@ kbd { border: 1px solid #50694375; padding: 2px 4px; font: 11px var(--mono); }
 .codex-manual details { margin-bottom: 5px; }
 .codex-manual summary { cursor: pointer; color: #ebdcba; font: 700 17px var(--display); padding: 5px 0; }
 .codex-manual details > div { padding: 1px 12px 8px; }
+.codex-manual.specialty-list { grid-row: 3; }
+.specialty-group { margin: 0 0 14px; }
+.specialty-group h3 { margin: 5px 0; font-size: clamp(16px, 2.4vh, 23px); }
+.specialty-group > div { display: flex; flex-wrap: wrap; gap: 5px 12px; }
+.specialty-group button { min-height: 32px; }
 .coverage-log > div { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 6px; min-height: 25px; align-items: center; }
 .coverage-log > div:first-child { color: #bdae90; font-size: 11px; }
 .coverage-log b { color: var(--mint); font: 700 16px var(--display); }
@@ -665,6 +670,7 @@ kbd { border: 1px solid #50694375; padding: 2px 4px; font: 11px var(--mono); }
   .codex-scene { grid-row: 2; grid-column: 2; grid-template: minmax(0,1fr) auto / minmax(0,1fr); align-content: stretch; gap: 12px; padding: 6px 0 12px; }
   .codex-note { padding: 2px 6% 4vh; }
   .codex-manual { grid-column: 1 / -1; }
+  .codex-manual.specialty-list { grid-row: 2; grid-column: 1; }
 }
 @media (max-width: 760px) {
   .workshop-map { grid-template: minmax(0,1fr) / minmax(0, 1.14fr) minmax(91px, .86fr); gap: 8px; }
@@ -803,6 +809,11 @@ kbd { border: 1px solid #50694375; padding: 2px 4px; font: 11px var(--mono); }
   box-shadow: inset 0 0 6px #fbc69c28, 0 0 0 2px #211426, 0 3px 12px #dca26045;
 }
 .nugget-choice[data-rarity="rare"] .draft-rarity::before { content: "✦"; margin-inline-end: .36em; font-size: .73em; }
+.nugget-choice[data-rarity="legendary"] .draft-rarity {
+  color: #ffe4a3;
+  text-shadow: 0 0 .65em #ffa654b0;
+}
+.nugget-choice[data-rarity="legendary"] .draft-rarity::before { content: "✧"; margin-inline-end: .36em; }
 .nugget-bind { text-align: center; animation: draft-binding .19s ease-out backwards; }
 .nugget-bind > small { color: #f0d7a4; }
 .draft-materials { display: flex; justify-content: center; flex-wrap: wrap; gap: 4px; }

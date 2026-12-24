@@ -3,11 +3,12 @@ import {
   ballContact, materialColor, materialName, matterContact, stateColor, stateName, states, substances, terrains,
 } from "./reaction-index.js";
 import type { BallState } from "./reaction-index.js";
-import { Material, heatThresholds as heat } from "./rules.js";
+import { HEART_HITS, Material, actions, heatThresholds as heat, powerVariants, powers } from "./rules.js";
+import type { Power, PowerUpgrade } from "./rules.js";
 import { ballGlyph, materialGlyph } from "./material-glyphs.js";
 
-type View = "ball" | "matter" | "balance";
-const views = { ball: "Bille × matière", matter: "Matière × matière", balance: "Équilibrage" };
+type View = "ball" | "matter" | "specialties" | "balance";
+const views = { ball: "Bille × matière", matter: "Matière × matière", specialties: "Spécialisations", balance: "Équilibrage" };
 const arrows: Record<string, readonly [number, number]> = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] };
 const substanceAxis = substances.map(id => ({ id, name: materialName(id), color: materialColor(id) }));
 const ballAxis = states.map(state => ({ state, name: stateName(state), color: stateColor(state) }));
@@ -18,6 +19,10 @@ const tables = {
 const axisLabel = ({ id, state, name, color }: { id?: Material; state?: BallState; name: string; color: string }) =>
   `<span class="axis-mark">${id !== undefined ? materialGlyph(id) : state ? ballGlyph(state, color) : ""}<span>${name}</span></span>`;
 const balanceTitles = ["Couverture", "Contrastes", "Réactions", "Thermique"];
+const specialtyGroups = powers.flatMap(power => {
+  const variants = powerVariants[power];
+  return variants ? [{ power, choices: Object.keys(variants) as PowerUpgrade[] }] : [];
+});
 
 function balancePage(page: number) {
   if (page === 0) {
@@ -32,6 +37,8 @@ function balancePage(page: number) {
   }
   if (page === 1) return `<h3>Contrastes à jouer</h3><ul class="codex-findings">
     <li><strong>Vapeur.</strong> Elle monte, s’accumule sous les plafonds et se condense au froid. Il faut une poche assez dense autour de la bille pour la soulever.</li>
+    <li><strong>Surface poreuse.</strong> La dernière couche du sol arrête les billes et les liquides. La vapeur filtre lentement vers le ciel.</li>
+    <li><strong>Zone d’impact.</strong> Au rang I, seuls les quatre voisins directs de l’impact peuvent perdre un point. Le rayon monte progressivement jusqu’à quatre cellules.</li>
     <li><strong>Élastique.</strong> Il accélère au rebond mais concentre le Choc chargé sur la cellule touchée.</li>
     <li><strong>Feu et givre.</strong> Chaque état remplace l’autre. Le feu s’éteint dans l’eau. Le givre persiste après gel ou solidification.</li>
     <li><strong>Chaînes.</strong> La matière choisit quand l’action s’active. Diviser, accélérer, magnétiser et la gravité gardent leur effet quel que soit ce contact.</li>
@@ -46,7 +53,8 @@ function balancePage(page: number) {
     <li><strong>Orage et Venin.</strong> L’éclair dépose le venin sur sa cible la plus proche.</li>
     <li><strong>Orage et Givre.</strong> Dans une poche conductrice, la décharge peut geler un pixel d’eau à proximité de la bille.</li>
     <li><strong>Venin et Laser.</strong> Le collant sain absorbe le laser. Un rail ou une décharge qui a transmis du venin y ouvre une percée.</li>
-    <li><strong>Reconstruction.</strong> Le cœur enfoui rebâtit rapidement les parois autour de lui. Détruire le cœur arrête cette repousse et ouvre la descente. Le collant, la roche dense et la glace peuvent aussi repousser localement. Le venin interrompt la réparation sur les cellules touchées.</li>
+    <li><strong>Trou noir et fluides.</strong> L’eau attirée peut rapprocher une poche conductrice de la bille. Un laser peut vaporiser cette eau, et le Trou noir peut ensuite attirer cette vapeur.</li>
+    <li><strong>Reconstruction.</strong> Le cœur fortifie et rebâtit rapidement les parois d’une vaste zone irrégulière. Mis à nu, il cède après ${HEART_HITS} points de dégâts et sa repousse cesse. Le venin interrompt la réparation sur les cellules touchées.</li>
     </ul>`;
   return `<h3>Seuils thermiques</h3><dl class="codex-thresholds">
     <dt>Glace → eau</dt><dd>≥ ${heat.meltIce}</dd>
@@ -69,6 +77,7 @@ export function createCodex(dialog: HTMLDialogElement) {
     ball: [states.indexOf("fire"), substances.indexOf(Material.Ice)], matter: [0, substances.indexOf(Material.Water)],
   };
   let view: View = "ball";
+  let specialty: { power: Power; upgrade: PowerUpgrade } = { power: "shock", upgrade: "ring" };
   let scene: SamplePreview;
   const thumbnails = new Map<Element, SamplePreview>();
   const visible = new Set<SamplePreview>();
@@ -101,9 +110,25 @@ export function createCodex(dialog: HTMLDialogElement) {
     lastFrame = -Infinity;
   }
 
+  function displaySpecialty(power: Power, upgrade: PowerUpgrade) {
+    const variant = powerVariants[power]?.[upgrade];
+    if (!variant) return;
+    specialty = { power, upgrade };
+    for (const button of manual.querySelectorAll<HTMLButtonElement>("[data-upgrade]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.power === power && button.dataset.upgrade === upgrade));
+    }
+    scenePanel.style.setProperty("--mineral", actions[power].color);
+    note.innerHTML = `<p class="specimen-pair">${axisLabel({ state: power, name: actions[power].name, color: actions[power].color })}</p><h3>${variant.name}</h3><p>${variant.detail}</p>`;
+    scene = new SamplePreview(sceneCanvas, { kind: "action", action: power, upgrade });
+    lastFrame = -Infinity;
+  }
+
   function render() {
-    matrix.hidden = scenePanel.hidden = view === "balance";
-    manual.hidden = view !== "balance";
+    matrix.hidden = view === "balance" || view === "specialties";
+    scenePanel.hidden = view === "balance";
+    manual.hidden = view !== "balance" && view !== "specialties";
+    manual.classList.toggle("specialty-list", view === "specialties");
+    manual.setAttribute("aria-label", view === "specialties" ? "Spécialisations" : "Règles et équilibrage");
     lastFrame = -Infinity;
     visibility.disconnect();
     thumbnails.clear();
@@ -111,6 +136,13 @@ export function createCodex(dialog: HTMLDialogElement) {
     if (view === "balance") {
       manual.innerHTML = balanceTitles.map((title, index) =>
         `<details${index === 0 ? " open" : ""}><summary>${title}</summary><div>${balancePage(index)}</div></details>`).join("");
+      return;
+    }
+    if (view === "specialties") {
+      manual.innerHTML = specialtyGroups.map(({ power, choices }) =>
+        `<section class="specialty-group"><h3>${axisLabel({ state: power, name: actions[power].name, color: actions[power].color })}</h3><div>${choices.map(upgrade =>
+          `<button class="section-choice" data-power="${power}" data-upgrade="${upgrade}" aria-pressed="false">${powerVariants[power]![upgrade]!.name}</button>`).join("")}</div></section>`).join("");
+      displaySpecialty(specialty.power, specialty.upgrade);
       return;
     }
     const { rows, cols, cell } = tables[view];
@@ -143,14 +175,14 @@ export function createCodex(dialog: HTMLDialogElement) {
   };
   matrix.onclick = event => {
     const cell = (event.target as HTMLElement).closest<HTMLElement>("[data-cell]")?.dataset.cell;
-    if (!cell || view === "balance") return;
+    if (!cell || view !== "ball" && view !== "matter") return;
     const [row, col] = cell.split(",").map(Number);
     displayCell(view, row!, col!);
   };
   matrix.onkeydown = event => {
     const direction = arrows[event.key];
     const button = (event.target as HTMLElement).closest("[data-cell]");
-    if (view === "balance" || !button || !direction) return;
+    if (view !== "ball" && view !== "matter" || !button || !direction) return;
     event.preventDefault();
     const [row, col] = activeCell[view];
     const table = tables[view];
@@ -160,6 +192,11 @@ export function createCodex(dialog: HTMLDialogElement) {
     const next = matrix.querySelector<HTMLButtonElement>(`[data-cell="${y},${x}"]`);
     next?.focus({ preventScroll: true });
     next?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  };
+  manual.onclick = event => {
+    if (view !== "specialties") return;
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-upgrade]");
+    if (button) displaySpecialty(button.dataset.power as Power, button.dataset.upgrade as PowerUpgrade);
   };
   render();
   return {
